@@ -1,0 +1,144 @@
+processor	: 0
+vendor_id	: GenuineIntel
+cpu family	: 6
+model		: 186
+model name	: 13th Gen Intel(R) Core(TM) i7-1365U
+stepping	: 3
+physical id	: 0
+siblings	: 12
+core id		: 0
+cpu cores	: 10
+apicid		: 0
+
+processor	: 1
+vendor_id	: GenuineIntel
+cpu family	: 6
+model		: 186
+model name	: 13th Gen Intel(R) Core(TM) i7-1365U
+stepping	: 3
+physical id	: 0
+siblings	: 12
+core id		: 0
+cpu cores	: 10
+apicid		: 1
+
+processor	: 2
+vendor_id	: GenuineIntel
+cpu family	: 6
+model		: 186
+model name	: 13th Gen Intel(R) Core(TM) i7-1365U
+stepping	: 3
+physical id	: 0
+siblings	: 12
+core id		: 4
+cpu cores	: 10
+apicid		: 2
+
+processor	: 3
+vendor_id	: GenuineIntel
+cpu family	: 6
+model		: 186
+model name	: 13th Gen Intel(R) Core(TM) i7-1365U
+stepping	: 3
+physical id	: 0
+siblings	: 12
+core id		: 4
+cpu cores	: 10
+apicid		: 3
+
+processor	: 4
+vendor_id	: GenuineIntel
+cpu family	: 6
+model		: 186
+model name	: 13th Gen Intel(R) Core(TM) i7-1365U
+stepping	: 3
+physical id	: 0
+siblings	: 12
+core id		: 8
+cpu cores	: 10
+apicid		: 16
+
+processor	: 5
+vendor_id	: GenuineIntel
+cpu family	: 6
+model		: 186
+model name	: 13th Gen Intel(R) Core(TM) i7-1365U
+stepping	: 3
+physical id	: 0
+siblings	: 12
+core id		: 9
+cpu cores	: 10
+apicid		: 18
+
+processor	: 6
+vendor_id	: GenuineIntel
+cpu family	: 6
+model		: 186
+model name	: 13th Gen Intel(R) Core(TM) i7-1365U
+stepping	: 3
+physical id	: 0
+siblings	: 12
+core id		: 10
+cpu cores	: 10
+apicid		: 20
+
+processor	: 7
+vendor_id	: GenuineIntel
+cpu family	: 6
+model		: 186
+model name	: 13th Gen Intel(R) Core(TM) i7-1365U
+stepping	: 3
+physical id	: 0
+siblings	: 12
+core id		: 11
+cpu cores	: 10
+apicid		: 22
+
+processor	: 8
+vendor_id	: GenuineIntel
+cpu family	: 6
+model		: 186
+model name	: 13th Gen Intel(R) Core(TM) i7-1365U
+stepping	: 3
+physical id	: 0
+siblings	: 12
+core id		: 12
+cpu cores	: 10
+apicid		: 24
+
+processor	: 9
+vendor_id	: GenuineIntel
+cpu family	: 6
+model		: 186
+model name	: 13th Gen Intel(R) Core(TM) i7-1365U
+stepping	: 3
+physical id	: 0
+siblings	: 12
+core id		: 13
+cpu cores	: 10
+apicid		: 26
+
+processor	: 10
+vendor_id	: GenuineIntel
+cpu family	: 6
+model		: 186
+model name	: 13th Gen Intel(R) Core(TM) i7-1365U
+stepping	: 3
+physical id	: 0
+siblings	: 12
+core id		: 14
+cpu cores	: 10
+apicid		: 28
+
+processor	: 11
+vendor_id	: GenuineIntel
+cpu family	: 6
+model		: 186
+model name	: 13th Gen Intel(R) Core(TM) i7-1365U
+stepping	: 3
+physical id	: 0
+siblings	: 12
+core id		: 15
+cpu cores	: 10
+apicid		: 30
+

@@ -106,6 +106,8 @@ pub enum TableAction {
     ResetWidths,
     /// Set or change a sensor's alert.
     EditAlert(ChannelId),
+    /// Take a pinned service (its key) out of the sensor table.
+    Unpin(String),
 }
 
 /// One visible row.

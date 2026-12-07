@@ -25,6 +25,29 @@ written. It models the PLAN.md section 6.1 machine as the kernel would expose it
 The serial numbers, WWNs and MAC addresses in it are made up; they exist so that the
 snapshot tests can check that they are scrubbed.
 
+## `synthetic-x1carbon/`
+
+Hand-built for milestone M7: a Lenovo ThinkPad X1 Carbon Gen 11 (machine type 21HM) on
+Ubuntu 24.04, with two desktop users. It models what the laptop's sensors and its systemd
+tree look like, not a capture; the real laptop can be captured like the 8700K below, but
+captures never contain processes or cgroups.
+
+| Part | What the fixture contains |
+|---|---|
+| CPU | `/proc/cpuinfo` for a Core i7-1365U, 12 threads, and `coretemp` (`hwmon3`): Package id 0, the two P-cores (Core 0, Core 4) and eight E-cores (Core 8–15), TjMAX 100 °C. No topology or cpufreq, so no clock or usage rows |
+| ThinkPad EC | `thinkpad` (`hwmon1`): `temp1`–`temp8`, of which temp2 and temp6–8 fail to read and temp4 reads 0, as on models without those sensors; `fan1` at 2,380 RPM |
+| Thermal zones | `acpitz` (with its hwmon device), `INT3400 Thermal`, `SEN1`–`SEN3` (SEN3 cannot be read), `TCPU`, `iwlwifi_1` (with its hwmon device), `x86_pkg_temp` and two `TSKN`, with trip points |
+| Board | DMI with the machine type as board and product name and the model as product version |
+| Memory | `/proc/meminfo`: 32 GB less what the firmware and the GPU keep, a 4 GB swap file |
+| iGPU | `card1` and `renderD128` at `0000:00:02.0` (8086:a7a1, Iris Xe), no clock files |
+| cgroups | A cgroup v2 tree under `sys/fs/cgroup` with `cpu.stat` and `memory.current`: system services (one without memory accounting), a Docker container with services of its own, a login session, and two users' `user@UID.service` with user services, the GNOME Shell, and apps from a `.desktop` file, a snap (two instances) and a Flatpak, one of them under an escaped unit name (`google\x2dchrome`) |
+| Processes | Ten `/proc/<pid>` directories with `cgroup`, `fd` links to `/dev/dri` and `i915` fdinfo: nine descriptors that make seven GPU clients, two of them shared between processes |
+| Names | `/etc/passwd` with the users `sam` (1000) and `alex` (1001), and `.desktop` files in `/usr/share/applications`, `/var/lib/snapd/desktop/applications` and `/var/lib/flatpak/exports/share/applications` |
+
+The counters do not move, so a replay shows CPU and GPU load as zero; tests that need
+load copy the fixture and change `cpu.stat` and the fdinfo engine times between two
+readings.
+
 ## `8700k-z370/` (to be captured)
 
 The real i7-8700K machine, captured with `kwinfo-cli snapshot`. On that machine, as the

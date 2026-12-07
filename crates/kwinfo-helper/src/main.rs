@@ -11,7 +11,7 @@ use std::time::Duration;
 use anyhow::bail;
 use args::{Args, Command, SourceArgs};
 use clap::Parser as _;
-use kwinfo_core::{SysRoot, TemperatureUnit, format_value};
+use kwinfo_core::{SysRoot, TemperatureUnit, Unit, format_value};
 use kwinfo_helper::install::{self, Layout};
 use kwinfo_helper::providers::Sources;
 use kwinfo_helper::{Helper, stdio};
@@ -130,6 +130,18 @@ fn probe(args: &SourceArgs) -> anyhow::Result<()> {
     let count: usize = devices.iter().map(|d| d.channels.len()).sum();
     println!();
     println!("{} devices, {count} channels", devices.len());
+    if caps.gpu_clients
+        && let Response::DrmClients { clients } = helper.handle(&Request::DrmClients)
+    {
+        let resident: u64 = clients.iter().filter_map(|c| c.resident).sum();
+        let resident = format_value(
+            Some(resident as f64),
+            Unit::Bytes,
+            1,
+            TemperatureUnit::Celsius,
+        );
+        println!("{} GPU clients, {resident} resident", clients.len());
+    }
     Ok(())
 }
 

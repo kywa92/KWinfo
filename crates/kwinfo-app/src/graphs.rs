@@ -18,7 +18,9 @@ use egui::{
     ViewportId, pos2, vec2,
 };
 use kwinfo_core::config::{GraphEntry, SPAN_CHOICES_S};
-use kwinfo_core::{ChannelId, Config, GraphMode, Kind, Sampler, Snapshot, TemperatureUnit, Unit};
+use kwinfo_core::{
+    ChannelId, Config, DeviceId, GraphMode, Kind, Sampler, Snapshot, TemperatureUnit, Unit,
+};
 use kwinfo_diag::action;
 use parking_lot::Mutex;
 
@@ -523,15 +525,29 @@ impl KwinfoApp {
             }
             return;
         }
-        let kind = self
-            .snapshot
-            .find(id)
-            .map_or(Kind::Other, |c| c.channel.kind);
+        // A service pinned for this graph has no rows until the next poll.
+        let kind = self.snapshot.find(id).map_or_else(
+            || match kwinfo_core::services::key_of_device(id.device()) {
+                Some(_) => kwinfo_core::services::metric_kind(id.key()),
+                None => Kind::Other,
+            },
+            |c| c.channel.kind,
+        );
         let entry = graph::new_entry(id.clone(), kind, self.config.graphs.history_s());
         hub.graphs.push(Graph::new(entry));
         drop(hub);
         action!("graph.open", channel = %id, placement = ?placement);
         self.graph_scroll_to = Some(id.clone());
+    }
+
+    /// Closes the graphs of a device that is gone for good: a service taken out of the
+    /// sensor table.
+    pub(crate) fn close_graphs_of(&mut self, device: &DeviceId) {
+        for graph in &mut self.graphs.0.lock().graphs {
+            if graph.entry.channel.device() == device.as_str() && graph.closed.is_none() {
+                graph.closed = Some("device removed");
+            }
+        }
     }
 
     pub(crate) fn close_all_graphs(&mut self) {

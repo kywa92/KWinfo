@@ -4,7 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use kwinfo_core::{Backend, ChannelId, Sampler, SamplerConfig, Source};
+use kwinfo_core::services::{self, GpuClientSource as _, GpuScope};
+use kwinfo_core::{Backend, BackendChoice, ChannelId, Sampler, SamplerConfig, Source};
 use kwinfo_ipc::client::{self, ClientOptions, HelperState, SessionCommand, Via};
 
 fn fixtures() -> PathBuf {
@@ -121,4 +122,55 @@ fn the_backend_waits_briefly_for_the_first_contact() {
         out.iter()
             .any(|s| s.channel.key() == "smart.temperature" && s.value == Some(38.0))
     );
+}
+
+#[test]
+fn a_session_helper_reads_every_gpu_client() {
+    let root = fixtures().join("synthetic-x1carbon");
+    let (mut backend, handle) = client::start(ClientOptions {
+        service: false,
+        session: Some(SessionCommand::direct(
+            env!("CARGO_BIN_EXE_kwinfo-helper"),
+            [
+                "stdio".to_string(),
+                "--root".to_string(),
+                root.display().to_string(),
+            ],
+        )),
+    });
+    let state = handle.wait_settled(Duration::from_secs(20));
+    let HelperState::Running { capabilities, .. } = &state else {
+        panic!("{state:?}");
+    };
+    assert!(capabilities.gpu_clients);
+
+    // Asked for once, the clients come with every round of samples.
+    let mut clients = handle.gpu_clients();
+    assert!(clients.clients().is_none());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let found = loop {
+        backend.sample(&mut Vec::new()).unwrap();
+        if let Some((_, found)) = clients.clients() {
+            break found;
+        }
+        assert!(Instant::now() < deadline, "no GPU clients from the helper");
+    };
+    assert_eq!(found.len(), 7);
+
+    // With them, the Services view's GPU columns cover every service.
+    let (mut services, table) = services::backend_for(
+        &BackendChoice::Replay(root),
+        Some(Box::new(handle.gpu_clients())),
+    );
+    table.set_view_open(true);
+    services.enumerate().unwrap();
+    services.sample(&mut Vec::new()).unwrap();
+    let table = table.table();
+    assert_eq!(table.gpu_scope, GpuScope::All);
+    let jellyfin = table
+        .rows
+        .iter()
+        .find(|r| &*r.key == "system:jellyfin.service")
+        .unwrap();
+    assert_eq!(jellyfin.gpu_memory, Some(96.0 * 1024.0 * 1024.0));
 }

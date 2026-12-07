@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -37,6 +37,23 @@ pub enum Command {
         /// Show the stable id of every device and channel
         #[arg(long)]
         ids: bool,
+    },
+    /// List every service, user service and app with the CPU, memory, GPU load and GPU
+    /// memory it uses, as KWinfo's Services view shows them
+    Services {
+        /// Use the mock services instead of this machine's
+        #[arg(long, conflicts_with = "replay")]
+        mock: bool,
+        /// Read a captured tree instead of / (a test fixture)
+        #[arg(long, value_name = "DIR")]
+        replay: Option<PathBuf>,
+        /// The column to sort by: figures largest first, names A to Z
+        #[arg(long, value_enum, default_value_t = ServiceSort::Cpu)]
+        sort: ServiceSort,
+        /// Show each service's key, as `pinned` in the `[services]` section of
+        /// config.toml lists it
+        #[arg(long)]
+        keys: bool,
     },
     /// Show what the privileged helper reads: through the system service, or with
     /// --session from a helper started with pkexec for this command
@@ -96,6 +113,17 @@ pub enum Command {
         #[arg(long, value_name = "DIR", default_value = "/")]
         root: PathBuf,
     },
+}
+
+/// The columns `kwinfo-cli services` sorts by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum ServiceSort {
+    Cpu,
+    Memory,
+    Gpu,
+    GpuMemory,
+    Name,
+    Type,
 }
 
 /// `90` and `90s` are seconds; `2m` minutes; `500ms` milliseconds.

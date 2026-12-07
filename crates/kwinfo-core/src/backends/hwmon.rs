@@ -767,6 +767,14 @@ impl HwmonBackend {
             let Some(input) = &feature.input else {
                 continue;
             };
+            // The ThinkPad EC lists eight or sixteen temperatures whatever the model wires
+            // up; the absent ones fail to read (ENXIO) or read 0 °C.
+            if chip.name == "thinkpad"
+                && kind == SensorType::Temp
+                && read_i64(&chip.attr_dir.join(input)).is_none_or(|v| v == 0)
+            {
+                continue;
+            }
             let feature_name = format!("{}{number}", kind.prefix());
             let overlay_label = match &overlay {
                 Some(chip_overlay) if kind.overlay_knows() => {
@@ -945,6 +953,29 @@ mod tests {
         assert_eq!(superio_name("nct6775"), "Nuvoton NCT6775F");
         assert_eq!(superio_name("nct6687"), "Nuvoton NCT6687D");
         assert_eq!(superio_name("it8686"), "ITE IT8686E");
+    }
+
+    #[test]
+    fn thinkpad_ec_rows_are_the_sensors_the_model_has() {
+        let mut backend = HwmonBackend::new(x1carbon_root());
+        let (devices, samples) = enumerate_and_sample(&mut backend);
+        let (device, channels) = device(&devices, "hwmon:thinkpad:thinkpad_hwmon");
+        assert_eq!(
+            device.label,
+            "Lenovo ThinkPad X1 Carbon Gen 11 (ThinkPad EC)"
+        );
+        // temp2 and temp6–8 fail to read, temp4 reads 0 °C.
+        assert_eq!(
+            keys_and_labels(channels),
+            [
+                ("temp1_input", "CPU"),
+                ("temp3_input", "Temperature #3"),
+                ("temp5_input", "Temperature #5"),
+                ("fan1_input", "Fan"),
+            ]
+        );
+        let values = sample_map(&samples);
+        assert_close(values[&channel(channels, "fan1_input").id], 2380.0);
     }
 
     #[test]

@@ -16,6 +16,7 @@ pub mod memory;
 pub mod network;
 mod pci;
 pub mod power_supply;
+pub mod thermal;
 mod util;
 
 use std::path::PathBuf;
@@ -155,6 +156,7 @@ pub fn linux_backends(
 ) -> Vec<Box<dyn Backend>> {
     vec![
         Box::new(hwmon::HwmonBackend::new(root.clone()).with_overlay(overlay)),
+        Box::new(thermal::ThermalBackend::new(root.clone())),
         Box::new(cpu::CpuBackend::new(root.clone())),
         Box::new(intel_gpu::IntelGpuBackend::new(root.clone())),
         Box::new(memory::MemoryBackend::new(root.clone())),
@@ -199,11 +201,26 @@ pub(crate) mod test_support {
         SysRoot::new(synthetic_8700k())
     }
 
+    /// `tests/fixtures/synthetic-x1carbon`: thermal zones, the ThinkPad EC, cgroups and
+    /// GPU clients of a laptop.
+    pub fn synthetic_x1carbon() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/synthetic-x1carbon")
+    }
+
+    pub fn x1carbon_root() -> SysRoot {
+        SysRoot::new(synthetic_x1carbon())
+    }
+
     /// A private, writable copy of the synthetic fixture, with symlinks preserved, for
     /// tests that change counters between two samples.
     pub fn fixture_copy() -> (tempfile::TempDir, SysRoot) {
+        copy_of(&synthetic_8700k())
+    }
+
+    /// A private, writable copy of any fixture.
+    pub fn copy_of(fixture: &Path) -> (tempfile::TempDir, SysRoot) {
         let dir = tempfile::tempdir().expect("temporary directory");
-        crate::recording::copy_tree(&synthetic_8700k(), dir.path()).expect("copying the fixture");
+        crate::recording::copy_tree(fixture, dir.path()).expect("copying the fixture");
         let root = SysRoot::new(dir.path());
         (dir, root)
     }

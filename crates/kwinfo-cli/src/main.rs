@@ -8,12 +8,13 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use args::{Args, Command};
+use args::{Args, Command, ServiceSort};
 use clap::Parser as _;
 use kwinfo_core::recording::{RECORDING, Recorder};
+use kwinfo_core::services::{GpuClientSource, GpuScope, ServiceTable, SortKey};
 use kwinfo_core::snapshot::{self, MANIFEST};
 use kwinfo_core::{
-    BackendChoice, BackendSet, Sampler, SamplerConfig, Snapshot, SysRoot, TemperatureUnit,
+    BackendChoice, BackendSet, Sampler, SamplerConfig, Snapshot, SysRoot, TemperatureUnit, Unit,
     format_value,
 };
 use kwinfo_diag::report::{Inventory, ReportOptions};
@@ -49,6 +50,19 @@ fn main() -> anyhow::Result<()> {
                 TemperatureUnit::Celsius
             };
             list(choice, temperature, ids)
+        }
+        Command::Services {
+            mock,
+            replay,
+            sort,
+            keys,
+        } => {
+            let choice = match replay {
+                Some(dir) => BackendChoice::Replay(dir),
+                None if mock => BackendChoice::Mock,
+                None => BackendChoice::Auto,
+            };
+            services(choice, sort, keys)
         }
         Command::Helper {
             session,
@@ -102,10 +116,11 @@ fn main() -> anyhow::Result<()> {
 /// backends contribute to are merged and ordered exactly as in the GUI.
 fn sample_twice(choice: BackendChoice) -> anyhow::Result<std::sync::Arc<Snapshot>> {
     let live = matches!(choice, BackendChoice::Auto) && cfg!(target_os = "linux");
-    let mut set = BackendSet::build(choice);
+    let mut set = BackendSet::build(choice.clone());
     for note in &set.notes {
         eprintln!("note: {note}");
     }
+    let mut privileged: Option<Box<dyn GpuClientSource>> = None;
     if live {
         // The system service's rows too, when it is installed; never a password prompt.
         let (backend, handle) = client::start(ClientOptions {
@@ -116,8 +131,13 @@ fn sample_twice(choice: BackendChoice) -> anyhow::Result<std::sync::Arc<Snapshot
         if !state.is_running() {
             eprintln!("note: {}", state.describe());
         }
+        privileged = Some(Box::new(handle.gpu_clients()));
         set.backends.push(Box::new(backend));
     }
+    // After the helper, as in the GUI: GPU Memory Used, from every process's GPU
+    // clients, when they can be read.
+    let (services, _) = kwinfo_core::services::backend_for(&choice, privileged);
+    set.backends.push(Box::new(services));
     sample_backends(set.backends)
 }
 
@@ -157,6 +177,133 @@ fn list(choice: BackendChoice, temperature: TemperatureUnit, ids: bool) -> anyho
     let snapshot = sample_twice(choice)?;
     print_snapshot(&snapshot, temperature, ids);
     Ok(())
+}
+
+/// `kwinfo-cli services`: every service over two polls (CPU and GPU load need two
+/// readings), sorted, with what they use together.
+fn services(choice: BackendChoice, sort: ServiceSort, keys: bool) -> anyhow::Result<()> {
+    let mut backends: Vec<Box<dyn kwinfo_core::Backend>> = Vec::new();
+    let mut privileged: Option<Box<dyn GpuClientSource>> = None;
+    let mut helper = None;
+    if matches!(choice, BackendChoice::Auto) {
+        if cfg!(target_os = "linux") {
+            // Every user's GPU use through the system service, when it is installed;
+            // never a password prompt.
+            let (backend, handle) = client::start(ClientOptions {
+                service: true,
+                session: None,
+            });
+            helper = Some(handle.wait_settled(Duration::from_secs(3)));
+            privileged = Some(Box::new(handle.gpu_clients()));
+            backends.push(Box::new(backend));
+        } else {
+            eprintln!("note: Services exist only on Linux; showing the mock services.");
+        }
+    }
+    let (backend, handle) = kwinfo_core::services::backend_for(&choice, privileged);
+    handle.set_view_open(true);
+    backends.push(Box::new(backend));
+    sample_backends(backends)?;
+    let table = handle.table();
+    print_services(&table, sort, keys);
+    if table.gpu_scope == GpuScope::OwnProcesses {
+        println!(
+            "GPU columns cover only your processes. The privileged helper reads every \
+             service's; see `kwinfo-cli helper`."
+        );
+        match &helper {
+            Some(HelperState::Running { capabilities, .. }) => {
+                for note in &capabilities.notes {
+                    println!("Helper note: {note}");
+                }
+            }
+            Some(state) => println!("Helper: {}", state.describe()),
+            None => {}
+        }
+    }
+    Ok(())
+}
+
+fn print_services(table: &ServiceTable, sort: ServiceSort, keys: bool) {
+    for note in &table.notes {
+        println!("Note: {note}");
+    }
+    if table.rows.is_empty() {
+        println!("No services found.");
+        return;
+    }
+    let key = match sort {
+        ServiceSort::Cpu => SortKey::Cpu,
+        ServiceSort::Memory => SortKey::Memory,
+        ServiceSort::Gpu => SortKey::Gpu,
+        ServiceSort::GpuMemory => SortKey::GpuMemory,
+        ServiceSort::Name => SortKey::Name,
+        ServiceSort::Type => SortKey::Type,
+    };
+    let mut rows: Vec<_> = table.rows.iter().collect();
+    kwinfo_core::services::sort_rows(&mut rows, key, key.numeric());
+    let gpu = table.gpu_scope != GpuScope::Unavailable;
+    let fmt = |value: Option<f64>, unit| format_value(value, unit, 1, TemperatureUnit::Celsius);
+    let mut lines: Vec<Vec<String>> = vec![
+        [
+            "Service",
+            "Type",
+            "CPU",
+            "Memory",
+            "GPU",
+            "GPU Memory",
+            "Key",
+        ]
+        .map(str::to_string)
+        .to_vec(),
+    ];
+    for row in rows {
+        lines.push(vec![
+            row.display_name(),
+            row.kind.label().to_string(),
+            fmt(row.cpu, Unit::Percent),
+            fmt(row.memory, Unit::Bytes),
+            fmt(row.gpu, Unit::Percent),
+            fmt(row.gpu_memory, Unit::Bytes),
+            row.key.to_string(),
+        ]);
+    }
+    // Columns 4 and 5 are the GPU's; the key comes last when asked for.
+    let shown: Vec<usize> = (0..7)
+        .filter(|&c| (gpu || !(4..=5).contains(&c)) && (keys || c != 6))
+        .collect();
+    let widths: Vec<usize> = (0..7)
+        .map(|c| {
+            lines
+                .iter()
+                .map(|l| l[c].chars().count())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    for line in &lines {
+        let cells: Vec<String> = shown
+            .iter()
+            .map(|&c| match c {
+                // Names and the key on the left, figures on the right.
+                0 | 1 | 6 => format!("{:<width$}", line[c], width = widths[c]),
+                _ => format!("{:>width$}", line[c], width = widths[c]),
+            })
+            .collect();
+        println!("{}", cells.join("  ").trim_end());
+    }
+    println!();
+    let (cpu, memory, gpu_memory) = table.totals();
+    let mut totals = format!(
+        "{} services · CPU {} · Memory {}",
+        table.rows.len(),
+        fmt(cpu, Unit::Percent),
+        fmt(memory, Unit::Bytes)
+    );
+    if gpu {
+        totals.push_str(&format!(" · GPU memory {}", fmt(gpu_memory, Unit::Bytes)));
+    }
+    println!("{totals}");
 }
 
 /// `kwinfo-cli helper`: the helper's state, its notes and its readings.

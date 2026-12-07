@@ -2,9 +2,10 @@
 //! both transports, and the client that the application and the command line tool use.
 //!
 //! The helper reads what only root may read (RAPL energy counters, model-specific
-//! registers, S.M.A.R.T. data, GPU performance counters) and answers four requests:
-//! [`Request::Hello`], [`Request::Capabilities`], [`Request::Enumerate`] and
-//! [`Request::Sample`]. They travel as JSON, one message per line over the `stdio`
+//! registers, S.M.A.R.T. data, GPU performance counters, other users' GPU clients) and
+//! answers five requests: [`Request::Hello`], [`Request::Capabilities`],
+//! [`Request::Enumerate`], [`Request::Sample`] and [`Request::DrmClients`]. They travel
+//! as JSON, one message per line over the `stdio`
 //! transport (the helper started through `pkexec` for one session), or as the string
 //! result of the D-Bus method of the same name on the system service.
 //!
@@ -15,6 +16,7 @@
 pub mod client;
 pub mod framing;
 
+use kwinfo_core::services::GpuClient;
 use kwinfo_core::{Channel, ChannelId, Device};
 use serde::{Deserialize, Serialize};
 
@@ -45,6 +47,11 @@ pub struct Capabilities {
     pub smart: bool,
     /// The i915 performance counters (GPU engine load, RC6).
     pub gpu_pmu: bool,
+    /// Every process's open GPU files (DRM fdinfo, which takes `CAP_SYS_PTRACE`): the
+    /// Services view's GPU columns cover every service. Older helpers lack the field,
+    /// which then reads as `false`, and the request.
+    #[serde(default)]
+    pub gpu_clients: bool,
     /// One sentence per missing source on what to do about it, e.g. loading `msr`.
     #[serde(default)]
     pub notes: Vec<String>,
@@ -58,6 +65,7 @@ impl Capabilities {
             (self.msr, "MSRs"),
             (self.smart, "S.M.A.R.T."),
             (self.gpu_pmu, "GPU load"),
+            (self.gpu_clients, "per-service GPU use"),
         ]
         .into_iter()
         .filter_map(|(on, name)| on.then_some(name))
@@ -83,6 +91,10 @@ pub enum Request {
     /// The current readings. The helper reads its sources at most every 250 ms, and
     /// answers more frequent requests with the previous readings.
     Sample,
+    /// Every process's GPU clients, with the cgroup each belongs to, for the per-service
+    /// GPU columns. Rate-limited like [`Request::Sample`]. Only for helpers whose
+    /// [`Capabilities::gpu_clients`] is set.
+    DrmClients,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -92,6 +104,7 @@ pub enum Response {
     Capabilities(Capabilities),
     Enumerate { devices: Vec<DeviceEntry> },
     Samples { samples: Vec<SampleEntry> },
+    DrmClients { clients: Vec<GpuClient> },
     Error { message: String },
 }
 
@@ -139,11 +152,49 @@ mod tests {
     }
 
     #[test]
+    fn gpu_clients_travel_with_their_counters() {
+        use kwinfo_core::services::EngineCounter;
+        let response = Response::DrmClients {
+            clients: vec![GpuClient {
+                cgroup: "system.slice/jellyfin.service".into(),
+                pdev: "0000:00:02.0".into(),
+                driver: "i915".into(),
+                client_id: 5,
+                engines: vec![EngineCounter {
+                    class: "video".into(),
+                    busy: 4_500_000_000,
+                    total: None,
+                    capacity: 2,
+                }],
+                resident: Some(100_663_296),
+            }],
+        };
+        let json = serde_json::to_string(&response).unwrap();
+        assert!(
+            json.starts_with(r#"{"type":"drm_clients","clients":[{"#),
+            "{json}"
+        );
+        assert!(
+            !json.contains("total"),
+            "unset cycle totals stay off the wire"
+        );
+        assert_eq!(serde_json::from_str::<Response>(&json).unwrap(), response);
+        assert_eq!(
+            serde_json::to_string(&Request::DrmClients).unwrap(),
+            r#"{"type":"drm_clients"}"#
+        );
+    }
+
+    #[test]
     fn capabilities_without_notes_still_parse() {
         let caps: Capabilities =
             serde_json::from_str(r#"{"rapl":true,"msr":false,"smart":true,"gpu_pmu":false}"#)
                 .unwrap();
         assert!(caps.notes.is_empty());
+        assert!(
+            !caps.gpu_clients,
+            "an older helper cannot be asked for GPU clients"
+        );
         assert_eq!(caps.summary(), "RAPL power, S.M.A.R.T.");
         assert_eq!(Capabilities::default().summary(), "nothing");
     }

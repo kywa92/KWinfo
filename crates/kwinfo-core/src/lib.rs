@@ -16,6 +16,7 @@ pub mod mock;
 pub mod model;
 pub mod recording;
 pub mod sampler;
+pub mod services;
 pub mod snapshot;
 pub mod stats;
 pub mod sysroot;

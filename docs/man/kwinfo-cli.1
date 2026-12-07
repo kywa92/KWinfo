@@ -6,7 +6,7 @@ kwinfo\-cli \- Command line companion to KWinfo
 .SH SYNOPSIS
 \fBkwinfo\-cli\fR [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] <\fIcommand\fR>
 .SH DESCRIPTION
-\fBkwinfo\-cli\fR runs the sensor backends of \fBkwinfo\fR(1) without a window. It lists what they read, shows what the privileged helper adds, bundles diagnostic reports, and captures snapshots and recordings of the sensor files that \fBkwinfo \-\-replay\fR plays back on any computer: for comparing with \fBsensors\fR(1), for bug reports and for test fixtures.
+\fBkwinfo\-cli\fR runs the sensor backends of \fBkwinfo\fR(1) without a window. It lists what they read and what each service uses, shows what the privileged helper adds, bundles diagnostic reports, and captures snapshots and recordings of the sensor files that \fBkwinfo \-\-replay\fR plays back on any computer: for comparing with \fBsensors\fR(1), for bug reports and for test fixtures.
 .SH OPTIONS
 .TP
 \fB\-h\fR, \fB\-\-help\fR
@@ -31,6 +31,40 @@ Show temperatures in Fahrenheit
 .TP
 \fB\-\-ids\fR
 Show the stable id of every device and channel
+.SS services
+\fBkwinfo\-cli services\fR [\fB\-\-mock\fR] [\fB\-\-replay\fR] [\fB\-\-sort\fR] [\fB\-\-keys\fR]
+.PP
+List every service, user service and app with the CPU, memory, GPU load and GPU memory it uses, as KWinfo\*(Aqs Services view shows them
+.TP
+\fB\-\-mock\fR
+Use the mock services instead of this machine\*(Aqs
+.TP
+\fB\-\-replay\fR \fI<DIR>\fR
+Read a captured tree instead of / (a test fixture)
+.TP
+\fB\-\-sort\fR \fI<SORT>\fR [default: cpu]
+The column to sort by: figures largest first, names A to Z
+.br
+
+.br
+\fIPossible values:\fR
+.RS 14
+.IP \(bu 2
+cpu
+.IP \(bu 2
+memory
+.IP \(bu 2
+gpu
+.IP \(bu 2
+gpu\-memory
+.IP \(bu 2
+name
+.IP \(bu 2
+type
+.RE
+.TP
+\fB\-\-keys\fR
+Show each service\*(Aqs key, as \fBpinned\fR in the \fB[services]\fR section of config.toml lists it
 .SS helper
 \fBkwinfo\-cli helper\fR [\fB\-\-session\fR] [\fB\-\-fahrenheit\fR]
 .PP
@@ -105,6 +139,9 @@ Anything but 0 turns the log file off.
 .TP
 \fBkwinfo\-cli list \-\-ids\fR
 Every sensor with its value and the stable id that the settings file uses.
+.TP
+\fBkwinfo\-cli services \-\-sort memory\fR
+Every service, user service and app with the CPU, memory, GPU load and GPU memory it uses, the largest memory first. Without the helper, the GPU columns cover only your own processes.
 .TP
 \fBkwinfo\-cli helper \-\-session\fR
 Starts the helper through \fBpkexec\fR(1) for this command and shows what it reads.

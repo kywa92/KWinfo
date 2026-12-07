@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::{Frame, Key, KeyboardShortcut, Margin, Modifiers, RichText, TextEdit, ViewportCommand};
+use kwinfo_core::services::{GpuClientSource, ServicesHandle};
 use kwinfo_core::{
     BackendChoice, BackendSet, ChannelId, Config, ConfigFile, DeviceId, Sampler, SamplerConfig,
     Snapshot, ThemeMode,
@@ -21,6 +22,7 @@ use crate::helper::HelperJob;
 use crate::icons::{self, Icon};
 use crate::persist::Persistence;
 use crate::self_usage::SelfUsage;
+use crate::services::{self, ServiceAction, ServicesState, ServicesView};
 use crate::settings::{SettingsState, SettingsTab};
 use crate::system_theme::SystemTheme;
 use crate::table::{self, TableAction, TableState, TableView};
@@ -37,6 +39,25 @@ pub const DEFAULT_WINDOW_SIZE: [f32; 2] = [780.0, 720.0];
 pub const FILTER_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
 /// How long a confirmation such as "Copied 48.0 °C" stays in the toolbar.
 const FLASH_FOR: Duration = Duration::from_secs(3);
+
+/// What the main window shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MainView {
+    /// The Sensor Status table.
+    #[default]
+    Sensors,
+    /// Every service with the CPU, memory and GPU it uses.
+    Services,
+}
+
+impl MainView {
+    pub fn label(self) -> &'static str {
+        match self {
+            MainView::Sensors => "Sensors",
+            MainView::Services => "Services",
+        }
+    }
+}
 
 /// How the application starts.
 pub struct Startup {
@@ -134,6 +155,15 @@ pub struct KwinfoApp {
     pub(crate) tray_problem: Option<String>,
     /// Quit was asked for: closing the window must not hide it in the tray.
     pub(crate) quitting: bool,
+    /// The per-service usage, and the way to pin services into the sensor table.
+    pub(crate) services: ServicesHandle,
+    /// What the main window shows.
+    pub(crate) view: MainView,
+    pub(crate) services_state: ServicesState,
+    /// The pinned services last told to the services backend, to notice changes.
+    sent_pinned: Vec<String>,
+    /// Whether the services backend was last told that the Services view is on screen.
+    sent_view_open: Option<bool>,
 }
 
 impl KwinfoApp {
@@ -159,6 +189,11 @@ impl KwinfoApp {
                 kwinfo_ipc::client::find_helper(),
             ),
         };
+        // After the helper's backend, which fetches the GPU clients the services use.
+        let services = services_for(&backend, &helper, &mut set);
+        // Before the first tick, so that pinned services are in the first enumeration.
+        services.set_pinned(&config.services.pinned);
+        let sent_pinned = config.services.pinned.clone();
         let interval_ms = interval_ms.unwrap_or(config.polling.interval_ms);
         let sampler = Arc::new(Sampler::start(
             set.backends,
@@ -221,6 +256,11 @@ impl KwinfoApp {
             window_hidden: false,
             tray_problem: None,
             quitting: false,
+            services,
+            view: MainView::default(),
+            services_state: ServicesState::default(),
+            sent_pinned,
+            sent_view_open: None,
         };
         // Before the sampler's first tick, so disabled sensors are never read.
         app.sync_disabled();
@@ -319,6 +359,95 @@ impl KwinfoApp {
 
     pub fn set_settings_tab(&mut self, tab: SettingsTab) {
         self.settings.tab = tab;
+    }
+
+    /// What the main window shows.
+    pub fn view(&self) -> MainView {
+        self.view
+    }
+
+    /// Switches between the sensor table and the Services view.
+    pub fn set_view(&mut self, view: MainView) {
+        if view != self.view {
+            action!("view.switch", view = view.label());
+            self.view = view;
+        }
+    }
+
+    /// The per-service usage, as the services backend last collected it.
+    pub fn services(&self) -> &ServicesHandle {
+        &self.services
+    }
+
+    /// Adds a service to the sensor table or takes it out; `via` says how, for the log.
+    pub(crate) fn set_service_pinned(&mut self, key: &str, on: bool, via: &str) {
+        if !self.config.services.set_pinned(key, on) {
+            return;
+        }
+        action!("service.pin", service = key, on, via);
+        if !on {
+            self.close_graphs_of(&kwinfo_core::services::device_id(key));
+        }
+        self.sync_pinned();
+    }
+
+    /// Tells the services backend which services are pinned, when that changed. The
+    /// sampler then polls at once, so that the group comes or goes without waiting for
+    /// the next poll.
+    fn sync_pinned(&mut self) {
+        if self.sent_pinned != self.config.services.pinned {
+            self.services.set_pinned(&self.config.services.pinned);
+            self.sent_pinned = self.config.services.pinned.clone();
+            self.sampler.tick_now();
+        }
+    }
+
+    /// Tells the services backend whether the Services view is on screen: only then
+    /// does it read every service. A view just opened is filled at once.
+    fn sync_services_view(&mut self) {
+        let open = self.view == MainView::Services && !self.window_hidden;
+        if self.sent_view_open != Some(open) {
+            self.services.set_view_open(open);
+            if open {
+                self.sampler.tick_now();
+            }
+            self.sent_view_open = Some(open);
+        }
+    }
+
+    fn apply_service(&mut self, ctx: &egui::Context, action: ServiceAction) {
+        match action {
+            ServiceAction::Pin { key, on } => self.set_service_pinned(&key, on, "services view"),
+            ServiceAction::ShowGraph { key, metric } => {
+                self.set_service_pinned(&key, true, "graph");
+                let id = kwinfo_core::services::channel_id(&key, metric);
+                action!("service.show_graph", channel = %id);
+                self.open_graph(ctx, &id);
+                ctx.request_repaint();
+            }
+            ServiceAction::Copied(text) => self.flash(format!("Copied {text}")),
+        }
+    }
+
+    /// The Sensors | Services switch at the top of the window.
+    fn view_switch(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            for (view, hint) in [
+                (MainView::Sensors, "The hardware sensors"),
+                (
+                    MainView::Services,
+                    "Every service and app with the CPU, memory and GPU it uses",
+                ),
+            ] {
+                if ui
+                    .selectable_label(self.view == view, view.label())
+                    .on_hover_text(hint)
+                    .clicked()
+                {
+                    self.set_view(view);
+                }
+            }
+        });
     }
 
     /// The window title: hidden-value count, and on Linux KWinfo's own CPU use.
@@ -522,6 +651,7 @@ impl KwinfoApp {
             TableAction::Copied(text) => self.flash(format!("Copied {text}")),
             TableAction::ResetWidths => {}
             TableAction::EditAlert(id) => self.open_alert_dialog(&id),
+            TableAction::Unpin(key) => self.set_service_pinned(&key, false, "sensor table"),
         }
     }
 
@@ -552,25 +682,38 @@ impl KwinfoApp {
 
     fn filter_bar(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
         let tokens = self.tokens();
+        let services = self.view == MainView::Services;
         ui.horizontal(|ui| {
             icons::icon(ui, Icon::Search, tokens.text_secondary);
             let label = ui.label("Filter");
             let edit = ui
                 .add(
                     TextEdit::singleline(&mut self.table.filter)
-                        .hint_text("Sensor, group or device name")
+                        .hint_text(if services {
+                            "Service, unit, type or user"
+                        } else {
+                            "Sensor, group or device name"
+                        })
                         .desired_width(260.0),
                 )
                 .labelled_by(label.id);
             if std::mem::take(&mut self.table.focus_filter) {
                 edit.request_focus();
             }
-            if !self.table.active_filter().is_empty() {
-                let shown = table::layout(snapshot, &self.config, self.table.active_filter()).shown;
+            let filter = self.table.active_filter();
+            if !filter.is_empty() {
+                let (shown, none, one, many) = if services {
+                    let table = self.services.table();
+                    let shown = services::visible_rows(&table, filter, &self.services_state).len();
+                    (shown, "No service matches", "service", "services")
+                } else {
+                    let shown = table::layout(snapshot, &self.config, filter).shown;
+                    (shown, "No sensor matches", "sensor", "sensors")
+                };
                 let text = match shown {
-                    0 => "No sensor matches".to_string(),
-                    1 => "1 sensor".to_string(),
-                    n => format!("{n} sensors"),
+                    0 => none.to_string(),
+                    1 => format!("1 {one}"),
+                    n => format!("{n} {many}"),
                 };
                 ui.label(RichText::new(text).color(tokens.text_secondary));
             }
@@ -636,6 +779,7 @@ impl eframe::App for KwinfoApp {
         self.check_alerts(&snapshot);
         self.sync_logging();
         self.sync_tray(ctx, &snapshot);
+        self.sync_services_view();
         if ctx.input(|i| i.viewport().close_requested()) {
             if !self.quitting && self.tray.active() {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -662,6 +806,13 @@ impl eframe::App for KwinfoApp {
                     .inner_margin(Margin::symmetric(8, 6)),
             )
             .show(ui, |ui| self.toolbar(ui, &snapshot));
+        egui::Panel::top("view-switch")
+            .frame(
+                Frame::new()
+                    .fill(tokens.window_bg)
+                    .inner_margin(Margin::symmetric(8, 5)),
+            )
+            .show(ui, |ui| self.view_switch(ui));
         if let Some(error) = self.persistence.error() {
             let note = format!("The settings could not be saved: {error}");
             if !self.warnings.contains(&note) {
@@ -692,12 +843,12 @@ impl eframe::App for KwinfoApp {
         let graphed = self.graphed();
         let alerting = self.alerting();
         let mut actions = Vec::new();
+        let mut service_actions = Vec::new();
         egui::CentralPanel::default()
             .frame(Frame::new().fill(tokens.table_bg))
-            .show(ui, |ui| {
-                if snapshot.devices.is_empty() {
-                    self.empty_state(ui);
-                } else {
+            .show(ui, |ui| match self.view {
+                MainView::Sensors if snapshot.devices.is_empty() => self.empty_state(ui),
+                MainView::Sensors => {
                     let view = TableView {
                         snapshot: &snapshot,
                         config: &mut self.config,
@@ -707,6 +858,16 @@ impl eframe::App for KwinfoApp {
                     };
                     actions = table::show(ui, view, &mut self.table);
                 }
+                MainView::Services => {
+                    let table = self.services.table();
+                    let view = ServicesView {
+                        table: &table,
+                        tokens,
+                        pinned: &self.config.services.pinned,
+                        filter: self.table.active_filter(),
+                    };
+                    service_actions = services::show(ui, view, &mut self.services_state);
+                }
             });
         self.settings_window(&ctx, &snapshot);
         self.dialogs(&ctx);
@@ -714,7 +875,14 @@ impl eframe::App for KwinfoApp {
         for action in actions {
             self.apply(&ctx, action, &snapshot);
         }
+        for action in service_actions {
+            self.apply_service(&ctx, action);
+        }
         self.sync_disabled();
+        self.sync_pinned();
+        // Now rather than at the next frame's `logic`, so that a view just switched to
+        // is collected at once.
+        self.sync_services_view();
 
         self.self_usage.update(Instant::now());
         let title = self.window_title();
@@ -764,6 +932,19 @@ fn helper_for(backend: &BackendChoice, set: &mut BackendSet) -> kwinfo_ipc::clie
             client::unavailable("Replayed data comes from files; the helper is not used.")
         }
     }
+}
+
+/// The services backend for the data source, added to `set` after the helper's backend:
+/// the helper reads the GPU clients of every user's processes, when it runs.
+fn services_for(
+    backend: &BackendChoice,
+    helper: &kwinfo_ipc::client::HelperHandle,
+    set: &mut BackendSet,
+) -> ServicesHandle {
+    let privileged: Box<dyn GpuClientSource> = Box::new(helper.gpu_clients());
+    let (services, handle) = kwinfo_core::services::backend_for(backend, Some(privileged));
+    set.backends.push(Box::new(services));
+    handle
 }
 
 /// `H:MM:SS`, like HWiNFO's elapsed-time display.

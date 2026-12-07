@@ -102,6 +102,7 @@ impl Snapshot {
 
 enum Command {
     SetInterval(Duration),
+    TickNow,
     SetHistoryCapacity(usize),
     SetDisabled {
         channels: HashSet<ChannelId>,
@@ -157,6 +158,12 @@ impl Sampler {
 
     pub fn set_interval(&self, interval: Duration) {
         self.send(Command::SetInterval(interval));
+    }
+
+    /// Polls now rather than at the next tick, for a change the user is waiting to see
+    /// (a service pinned, the Services view opened). The schedule continues from there.
+    pub fn tick_now(&self) {
+        self.send(Command::TickNow);
     }
 
     /// Starts CSV logging with `spec` (a new file), or stops it with `None`.
@@ -356,6 +363,7 @@ impl Worker {
                 self.interval = interval.max(MIN_INTERVAL);
                 self.next_tick = Instant::now();
             }
+            Command::TickNow => self.next_tick = Instant::now(),
             Command::SetDisabled { channels, devices } => {
                 self.disabled_channels = channels;
                 self.disabled_devices = devices;
@@ -435,6 +443,10 @@ impl Worker {
                 }
                 Err(err) => warn!(backend = name, "enumeration failed: {err:#}"),
             }
+            let retired = self.backends[i].backend.retired();
+            if !retired.is_empty() {
+                changed |= self.remove_devices(&retired);
+            }
             // Enumeration rebuilds the backend's read plan; tell it again what to skip.
             if changed && self.apply_disabled() {
                 self.tell_backends(None);
@@ -485,6 +497,58 @@ impl Worker {
             changed = true;
         }
         changed
+    }
+
+    /// Drops devices with their channels, statistics and history. Returns whether any of
+    /// them was known.
+    fn remove_devices(&mut self, ids: &[DeviceId]) -> bool {
+        let gone: HashSet<usize> = ids
+            .iter()
+            .filter_map(|id| self.device_index.get(id).copied())
+            .collect();
+        if gone.is_empty() {
+            return false;
+        }
+        let mut dropped = vec![false; self.channels.len()];
+        let mut history = self.shared.history.lock();
+        for &d in &gone {
+            for &c in &self.devices[d].channels {
+                dropped[c] = true;
+                history.remove(&self.channels[c].channel.id);
+            }
+        }
+        drop(history);
+
+        // Renumber what is left.
+        let mut new_index = vec![usize::MAX; self.channels.len()];
+        let channels = std::mem::take(&mut self.channels);
+        for (c, state) in channels.into_iter().enumerate() {
+            if !dropped[c] {
+                new_index[c] = self.channels.len();
+                self.channels.push(state);
+            }
+        }
+        let devices = std::mem::take(&mut self.devices);
+        for (d, mut state) in devices.into_iter().enumerate() {
+            if !gone.contains(&d) {
+                state.channels = state.channels.iter().map(|&c| new_index[c]).collect();
+                self.devices.push(state);
+            }
+        }
+        self.device_index = self
+            .devices
+            .iter()
+            .enumerate()
+            .map(|(d, state)| (state.device.id.clone(), d))
+            .collect();
+        self.channel_index = self
+            .channels
+            .iter()
+            .enumerate()
+            .map(|(c, state)| (state.channel.id.clone(), c))
+            .collect();
+        info!(devices = gone.len(), "devices removed");
+        true
     }
 
     /// Recomputes which channels are not polled from the user's channel and device sets.
@@ -833,6 +897,21 @@ mod tests {
     }
 
     #[test]
+    fn tick_now_does_not_wait_for_the_interval() {
+        let sampler = Sampler::start(
+            vec![Box::new(Counter::new())],
+            SamplerConfig {
+                interval: Duration::from_secs(3600),
+                history_capacity: 4,
+            },
+        );
+        let first = wait_until(&sampler, |s| s.tick >= 1);
+        sampler.tick_now();
+        let second = wait_until(&sampler, |s| s.tick >= 2);
+        assert!(second.taken_at.duration_since(first.taken_at) < Duration::from_secs(60));
+    }
+
+    #[test]
     fn intervals_below_the_minimum_are_clamped() {
         let sampler = Sampler::start(
             Vec::new(),
@@ -938,6 +1017,98 @@ mod tests {
             "statistics restart from the first sample after enabling"
         );
         assert_eq!(told.lock().last(), Some(&HashSet::new()));
+    }
+
+    /// Three one-channel devices; drops the middle one once told to.
+    struct Trio {
+        drop_b: Arc<std::sync::atomic::AtomicBool>,
+        dropped: bool,
+        n: f64,
+    }
+
+    impl Trio {
+        fn names(&self) -> &'static [&'static str] {
+            if self.dropped {
+                &["a", "c"]
+            } else {
+                &["a", "b", "c"]
+            }
+        }
+    }
+
+    impl Backend for Trio {
+        fn name(&self) -> &'static str {
+            "trio"
+        }
+
+        fn enumerate(&mut self) -> anyhow::Result<Vec<(Device, Vec<Channel>)>> {
+            Ok(self
+                .names()
+                .iter()
+                .map(|name| {
+                    let device =
+                        Device::new(format!("test:{name}"), name.to_uppercase(), Category::Other);
+                    let channel = Channel::new(&device.id, "n", "N", Kind::Count);
+                    (device, vec![channel])
+                })
+                .collect())
+        }
+
+        fn sample(&mut self, out: &mut Vec<Sample>) -> anyhow::Result<()> {
+            self.n += 1.0;
+            for name in self.names() {
+                let id = ChannelId::from_raw(format!("test:{name}/n"));
+                out.push(Sample::new(id, Some(self.n)));
+            }
+            Ok(())
+        }
+
+        fn rescan_every(&self) -> Option<Duration> {
+            let due = self.drop_b.load(std::sync::atomic::Ordering::SeqCst) && !self.dropped;
+            due.then_some(Duration::ZERO)
+        }
+
+        fn retired(&mut self) -> Vec<DeviceId> {
+            if self.dropped || !self.drop_b.load(std::sync::atomic::Ordering::SeqCst) {
+                return Vec::new();
+            }
+            self.dropped = true;
+            vec![DeviceId::new("test:b")]
+        }
+    }
+
+    #[test]
+    fn retired_devices_leave_with_their_history() {
+        let drop_b = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let trio = Trio {
+            drop_b: Arc::clone(&drop_b),
+            dropped: false,
+            n: 0.0,
+        };
+        let sampler = Sampler::start(vec![Box::new(trio)], fast(64));
+        let (b, c) = (
+            ChannelId::from_raw("test:b/n"),
+            ChannelId::from_raw("test:c/n"),
+        );
+        let before = wait_until(&sampler, |s| s.tick >= 2);
+        assert_eq!(before.devices.len(), 3);
+        assert!(sampler.with_history(&b, History::len).is_some());
+
+        drop_b.store(true, std::sync::atomic::Ordering::SeqCst);
+        let after = wait_until(&sampler, |s| s.devices.len() == 2);
+        assert!(after.find(&b).is_none());
+        assert_eq!(sampler.with_history(&b, History::len), None);
+        // The device after the removed one keeps its statistics and keeps counting.
+        let later = wait_until(&sampler, |s| s.tick >= after.tick + 2);
+        let labels: Vec<&str> = later
+            .devices
+            .iter()
+            .map(|d| d.device.label.as_str())
+            .collect();
+        assert_eq!(labels, ["A", "C"]);
+        let count = |s: &Snapshot| s.find(&c).unwrap().stats.count();
+        assert!(count(&later) > count(&before));
+        assert!(sampler.with_history(&c, History::len).unwrap() > 2);
     }
 
     #[test]

@@ -10,10 +10,30 @@ The first release. The Sensor Status window shows every sensor the kernel expose
 minimum, maximum and average, sub-groups, renaming, hiding, colours and per-sensor
 monitoring switches; any sensor opens a live graph; a privileged helper adds CPU power,
 core voltages, package C-states, S.M.A.R.T. data and GPU load; sensors can be logged to
-CSV, watched with alerts and shown in the system tray. The first target is an Intel Core
-i7-8700K with UHD 630 graphics; other hardware works as far as the kernel's drivers reach.
+CSV, watched with alerts and shown in the system tray. A Services view shows the CPU,
+memory, GPU load and GPU memory of every service and desktop app. The first target is an
+Intel Core i7-8700K with UHD 630 graphics, followed by a ThinkPad X1 Carbon (Gen 11 or
+older) on Ubuntu 24.04 and an Intel server on Debian 13, both with integrated graphics;
+other hardware works as far as the kernel's drivers reach.
 
 ### Added
+
+- Services (milestone M7). A Sensors | Services switch at the top of the window. The
+  Services view lists every system service, user service, desktop app (all instances of
+  one app in one row), login session and container from the cgroup v2 tree. Each has its
+  share of the CPUs, its memory, the load of its busiest GPU engine and its GPU memory;
+  the GPU figures come from the drivers' per-client statistics (DRM fdinfo, `i915` and
+  `xe`). The table sorts by any column and the quick filter applies to it. *Add to
+  sensors* makes a service a group of the sensor table, with graphs, logging, alerts and
+  tray values; added services are saved under `[services]` in `config.toml`. Each GPU gets
+  a GPU Memory Used row. The helper reads other users' GPU clients through a new
+  `DrmClients` request, which needs `CAP_SYS_PTRACE` in its unit's bounding set.
+  `kwinfo-cli services` prints the table, and `kwinfo-cli list` shows GPU Memory Used.
+- Laptop temperatures: a `thermal` backend shows the firmware's thermal zones that no
+  hwmon driver covers (DPTF skin, CPU and platform sensors such as `TSKN`, `TCPU` and
+  `SEN1`), leaving the package temperature to `coretemp`; snapshots now capture thermal
+  zones. The ThinkPad EC group is named after the model ("Lenovo ThinkPad X1 Carbon Gen
+  11") and leaves out the temperatures the EC lists but the model does not have.
 
 - Packages (milestone M6). A Debian package for Ubuntu 22.04+ and Debian 12+ with
   `kwinfo`, `kwinfo-cli` and the helper as a D-Bus-activated system service

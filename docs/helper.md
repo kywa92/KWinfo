@@ -1,8 +1,8 @@
 # The privileged helper
 
 Some readings are root-only on Linux: the RAPL energy counters behind CPU power (since
-CVE-2020-8694), model-specific registers, S.M.A.R.T. data and the GPU's performance
-counters. KWinfo itself never runs as root. `kwinfo-helper` reads those sources, and
+CVE-2020-8694), model-specific registers, S.M.A.R.T. data, the GPU's performance
+counters and other users' GPU use. KWinfo itself never runs as root. `kwinfo-helper` reads those sources, and
 nothing else, for it; it never writes to the hardware.
 
 ## What it reads
@@ -13,6 +13,7 @@ nothing else, for it; it never writes to the hardware.
 | MSRs (`/dev/cpu/N/msr`) | Core #N VID, Core #N Power Limit Exceeded, Package Power Limit Exceeded, Package C2-C10 Residency | Intel; the `msr` module (an install loads it at every boot) |
 | S.M.A.R.T. (`smartctl -j`) | a "S.M.A.R.T.: <model>" group per drive: temperature, remaining life, failure and warning, power-on hours, power cycles, host reads and writes, reallocated, pending and uncorrectable sectors (ATA), available spare, media errors and unsafe shutdowns (NVMe) | smartmontools 7.0 or later |
 | i915 PMU (`perf_event_open`) | GPU Core Load, Video Engine Load, Video Enhance Load, Copy Engine Load, RC6 Residency | an Intel GPU on the `i915` driver |
+| GPU clients (`/proc/<pid>/fd` and `fdinfo`) | the Services view's GPU and GPU Memory columns for every service, not only yours, and the GPU group's GPU Memory Used | `CAP_SYS_PTRACE`; on `i915`, engine time from Linux 5.19 and memory from 6.8 |
 
 RAPL and MSR rows join the CPU group, and PMU rows the GPU group, of the unprivileged
 backends. Power is averaged over at least 250 ms and raw energy counters never leave the
@@ -44,7 +45,7 @@ writes:
 
 | File | Purpose |
 |---|---|
-| `/etc/systemd/system/kwinfo-helper.service` | the service, sandboxed (read-only file system, no network, only `CAP_SYS_RAWIO`, `CAP_SYS_ADMIN` and `CAP_PERFMON`) |
+| `/etc/systemd/system/kwinfo-helper.service` | the service, sandboxed (read-only file system, no network, only `CAP_SYS_RAWIO`, `CAP_SYS_ADMIN`, `CAP_PERFMON` and `CAP_SYS_PTRACE`) |
 | `/usr/share/dbus-1/system-services/io.github.kywa92.KWinfo.Helper.service` | D-Bus activation |
 | `/etc/dbus-1/system.d/io.github.kywa92.KWinfo.Helper.conf` | only root may own the name |
 | `/usr/share/polkit-1/actions/io.github.kywa92.KWinfo.policy` | who may read |
@@ -70,8 +71,8 @@ From a release build on the machine (`cargo build --release`):
 sudo ./target/release/kwinfo-helper probe
 ```
 
-prints every source the helper could open, why the others are missing, and two rounds
-of readings. Through KWinfo's client, as a session helper (asks for a password):
+prints every source the helper could open, why the others are missing, two rounds of
+readings, and how many GPU clients it found. Through KWinfo's client, as a session helper (asks for a password):
 
 ```bash
 ./target/release/kwinfo-cli helper --session
@@ -105,11 +106,17 @@ counters and the i915 PMU's events for a fixture.
 | "The helper was refused" over SSH | polkit allows only the active local session, on purpose. |
 | No RAPL rows | the CPU or kernel has no RAPL domains in `/sys/class/powercap`. |
 | No GPU load rows | not an i915 GPU (the `xe` driver and other vendors come later), or `perf_event_open` failed; see the note. |
+| The Services view says its GPU columns cover only your processes | the helper is not running, or it is older than KWinfo (install it again), or its unit lacks `CAP_SYS_PTRACE`; see the note. |
 
 ## Security notes
 
 - The helper only reads files and registers and runs `smartctl`; it takes no paths or
-  commands from its callers, and the requests are four fixed messages.
+  commands from its callers, and the requests are five fixed messages.
+- `CAP_SYS_PTRACE` lets the helper list other processes' open files and read their
+  `fdinfo`. The `ptrace()` system call stays outside its system call filter, so it can
+  neither attach to a process nor read its memory. A `DrmClients` answer carries, per
+  GPU client, its cgroup (which `/proc/<pid>/cgroup` shows every user anyway), its GPU,
+  engine counters and resident memory: no process ids, names or command lines.
 - polkit decides per caller; D-Bus answers go to the caller only (the helper sends no
   broadcast signals, which every local user could receive).
 - A session helper started from an AppImage is first copied to `$XDG_RUNTIME_DIR/kwinfo/`

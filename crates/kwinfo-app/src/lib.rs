@@ -13,6 +13,7 @@ pub mod icons;
 pub mod menu;
 pub mod persist;
 pub mod self_usage;
+pub mod services;
 pub mod settings;
 pub mod system_theme;
 pub mod table;

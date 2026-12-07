@@ -97,6 +97,7 @@ impl Icon {
             Category::Psu => Icon::Plug,
             Category::Cooler => Icon::Fan,
             Category::Other => Icon::Sensor,
+            Category::Service => Icon::Gear,
         }
     }
 }

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use egui::{Key, Modifiers, Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
-use kwinfo_app::app::{KwinfoApp, Startup};
+use kwinfo_app::app::{KwinfoApp, MainView, Startup};
 use kwinfo_app::graphs::Placement;
 use kwinfo_app::settings::SettingsTab;
 use kwinfo_core::config::GraphEntry;
@@ -324,8 +324,10 @@ fn settings_survive_a_restart() {
 #[test]
 fn dragged_column_widths_are_remembered() {
     let mut harness = app(Config::default(), None);
-    // The divider after the Sensor column: 330 points plus half the item spacing.
-    let divider = egui::pos2(333.0, 11.0);
+    // The divider after the Sensor column: 330 points plus half the item spacing, on
+    // the header row below the view switch.
+    let header = harness.get_by_label("Sensor").rect().center().y;
+    let divider = egui::pos2(333.0, header);
     let moved = divider + egui::vec2(40.0, 0.0);
     harness.hover_at(divider);
     harness.step();
@@ -783,4 +785,154 @@ fn the_logging_tab_sets_interval_and_sensors() {
         harness.state().config().logging.sensors,
         kwinfo_core::config::LogSensors::Marked
     );
+}
+
+const JELLYFIN: &str = "system:jellyfin.service";
+
+/// Whether any node has this label (the label may be on a row and on a graph card).
+fn shown(harness: &Harness<'_, KwinfoApp>, label: &str) -> bool {
+    harness.query_all_by_label(label).next().is_some()
+}
+
+/// Switches the main window with the switch at its top.
+fn switch_to(harness: &mut Harness<'_, KwinfoApp>, view: MainView) {
+    harness.get_by_label(view.label()).click();
+    harness.run();
+    assert_eq!(harness.state().view(), view);
+}
+
+/// Opens the Services view and waits for its rows: they come at once, not at the next
+/// poll a minute away.
+fn services_view(harness: &mut Harness<'_, KwinfoApp>) {
+    switch_to(harness, MainView::Services);
+    wait_for(harness, |h| shown(h, "jellyfin"));
+}
+
+fn pinned(harness: &Harness<'_, KwinfoApp>, key: &str) -> bool {
+    harness.state().config().services.is_pinned(key)
+}
+
+/// Opens the quick filter and types `text` into it.
+fn filter(harness: &mut Harness<'_, KwinfoApp>, text: &str) {
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::F);
+    harness.run();
+    harness
+        .get_by_role_and_label(Role::TextInput, "Filter")
+        .type_text(text);
+    harness.run();
+}
+
+#[test]
+fn services_are_pinned_into_the_sensor_table_and_removed_from_it() {
+    let mut harness = app(Config::default(), None);
+    assert!(!shown(&harness, "jellyfin"), "the sensor table comes first");
+    services_view(&mut harness);
+    assert!(
+        shown(&harness, "Files (alex)"),
+        "another user's app says whose it is"
+    );
+
+    menu(&mut harness, "jellyfin", "Add to sensors");
+    assert!(pinned(&harness, JELLYFIN));
+    switch_to(&mut harness, MainView::Sensors);
+    // Pinned services come last in the sensor table; the filter brings the group up.
+    filter(&mut harness, "jellyfin");
+    wait_for(&mut harness, |h| shown(h, "Service: jellyfin"));
+    assert!(shown(&harness, "GPU Memory Used"));
+
+    menu(&mut harness, "Service: jellyfin", "Remove from sensors");
+    assert!(!pinned(&harness, JELLYFIN));
+    wait_for(&mut harness, |h| !shown(h, "Service: jellyfin"));
+    assert!(
+        harness.state().config().services.pinned.is_empty(),
+        "nothing left over"
+    );
+}
+
+#[test]
+fn only_services_can_be_removed_from_the_sensors() {
+    let mut harness = app(Config::default(), None);
+    harness
+        .get_by_label("CPU [#0]: Mock Hexa-Core 6000X")
+        .click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("Disable monitoring").is_some());
+    assert!(harness.query_by_label("Remove from sensors").is_none());
+}
+
+#[test]
+fn a_service_graph_pins_the_service_and_closes_with_it() {
+    let mut harness = app(Config::default(), None);
+    services_view(&mut harness);
+    menu(&mut harness, "jellyfin", "Show CPU graph");
+    let cpu = id("svc:system:jellyfin.service/cpu");
+    assert!(pinned(&harness, JELLYFIN), "pinned first");
+    assert_eq!(harness.state().open_graphs(), vec![cpu.clone()]);
+    assert!(
+        !first_graph(&harness).autofit,
+        "a CPU share starts on 0 to 100 %, although its row did not exist yet"
+    );
+    // The card comes with the group, at the poll the pin started.
+    wait_for(&mut harness, |h| shown(h, "Graph of CPU Usage"));
+
+    menu(&mut harness, "jellyfin", "Remove from sensors");
+    assert!(!pinned(&harness, JELLYFIN));
+    assert!(
+        harness.state().open_graphs().is_empty(),
+        "its graphs close with the group"
+    );
+}
+
+#[test]
+fn the_filter_narrows_the_services_view() {
+    let mut harness = app(Config::default(), None);
+    services_view(&mut harness);
+    filter(&mut harness, "alex");
+    assert!(shown(&harness, "Files (alex)"));
+    assert!(!shown(&harness, "jellyfin"));
+    assert!(shown(&harness, "1 service"));
+
+    // The same filter applies to the sensor table when switching back.
+    switch_to(&mut harness, MainView::Sensors);
+    assert!(shown(&harness, "No sensor matches"));
+}
+
+#[test]
+fn services_pinned_before_are_in_the_first_poll() {
+    let mut config = Config::default();
+    config.services.set_pinned(JELLYFIN, true);
+    let harness = app(config, None);
+    let snapshot = harness.state().latest_snapshot();
+    let group = snapshot
+        .devices
+        .iter()
+        .find(|d| d.device.id.as_str() == "svc:system:jellyfin.service")
+        .expect("the group is in the first poll");
+    assert_eq!(group.device.label, "Service: jellyfin");
+    let rows: Vec<&str> = group
+        .channels
+        .iter()
+        .map(|c| c.channel.label.as_str())
+        .collect();
+    assert_eq!(
+        rows,
+        ["CPU Usage", "Memory Used", "GPU Load", "GPU Memory Used"]
+    );
+}
+
+#[test]
+fn header_clicks_sort_the_services() {
+    let mut harness = app(Config::default(), None);
+    services_view(&mut harness);
+    let top = |h: &Harness<'_, KwinfoApp>, a: &str, b: &str| {
+        h.get_by_label(a).rect().top() < h.get_by_label(b).rect().top()
+    };
+    // Busiest first: the mock media server transcodes, ssh idles.
+    assert!(top(&harness, "jellyfin", "ssh"));
+    harness.get_by_label("Service").click();
+    harness.run();
+    assert!(top(&harness, "cups", "jellyfin"), "A to Z");
+    harness.get_by_label("Service").click();
+    harness.run();
+    assert!(top(&harness, "jellyfin", "cups"), "Z to A");
 }

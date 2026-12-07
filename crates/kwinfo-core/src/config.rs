@@ -44,6 +44,9 @@
 //! interval_ms = 2000
 //! sensors = "marked"
 //!
+//! [services]
+//! pinned = ["system:jellyfin.service", "app:1000:firefox_firefox"]
+//!
 //! [channels."cpu:0/clock.core0"]
 //! label = "P-core 0"
 //! color = "#ff8c00"
@@ -91,6 +94,8 @@ pub struct Config {
     pub graphs: Graphs,
     #[serde(skip_serializing_if = "LoggingSettings::is_default")]
     pub logging: LoggingSettings,
+    #[serde(skip_serializing_if = "ServicesSettings::is_default")]
+    pub services: ServicesSettings,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub devices: BTreeMap<DeviceId, DeviceSettings>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -521,6 +526,36 @@ impl LoggingSettings {
             .clone()
             .or_else(default_log_folder)
             .unwrap_or_else(|| PathBuf::from("kwinfo-logs"))
+    }
+}
+
+/// The Services view (PLAN.md section 4.5).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ServicesSettings {
+    /// The services shown as groups of the sensor table, by service key
+    /// (`system:nginx.service`, `app:1000:org.gnome.Nautilus`), in the order pinned.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pinned: Vec<String>,
+}
+
+impl ServicesSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn is_pinned(&self, key: &str) -> bool {
+        self.pinned.iter().any(|k| k == key)
+    }
+
+    /// Pins or unpins a service. Returns whether that changed anything.
+    pub fn set_pinned(&mut self, key: &str, pinned: bool) -> bool {
+        match (pinned, self.is_pinned(key)) {
+            (true, false) => self.pinned.push(key.to_string()),
+            (false, true) => self.pinned.retain(|k| k != key),
+            _ => return false,
+        }
+        true
     }
 }
 
@@ -976,6 +1011,28 @@ mod tests {
             HashSet::from([DeviceId::new("hwmon:nct6793:nct6775.656")])
         );
         assert_eq!(back.window.size(), Some([900.0, 640.0]));
+    }
+
+    #[test]
+    fn pinned_services_round_trip_in_order() {
+        let mut config = Config::default();
+        assert!(config.services.set_pinned("system:jellyfin.service", true));
+        assert!(config.services.set_pinned("app:1000:firefox_firefox", true));
+        assert!(!config.services.set_pinned("app:1000:firefox_firefox", true));
+        let text = config.to_toml().unwrap();
+        assert!(text.contains("[services]"), "{text}");
+        let back = Config::from_toml(&text).unwrap();
+        assert_eq!(
+            back.services.pinned,
+            ["system:jellyfin.service", "app:1000:firefox_firefox"]
+        );
+        assert!(back.services.is_pinned("system:jellyfin.service"));
+
+        config.services.set_pinned("system:jellyfin.service", false);
+        config
+            .services
+            .set_pinned("app:1000:firefox_firefox", false);
+        assert!(!config.to_toml().unwrap().contains("[services]"));
     }
 
     #[test]

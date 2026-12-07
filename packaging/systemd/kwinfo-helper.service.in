@@ -13,8 +13,10 @@ ExecStart=@HELPER@ serve
 Environment=KWINFO_LOG=info
 
 # The helper only reads. MSRs need CAP_SYS_RAWIO, NVMe S.M.A.R.T. (through smartctl)
-# CAP_SYS_ADMIN, the GPU counters CAP_PERFMON; nothing else is kept.
-CapabilityBoundingSet=CAP_SYS_RAWIO CAP_SYS_ADMIN CAP_PERFMON
+# CAP_SYS_ADMIN, the GPU counters CAP_PERFMON, and other users' GPU clients (their
+# /proc/<pid>/fd and fdinfo) CAP_SYS_PTRACE; nothing else is kept. The ptrace() system
+# call itself stays outside the system call filter below.
+CapabilityBoundingSet=CAP_SYS_RAWIO CAP_SYS_ADMIN CAP_PERFMON CAP_SYS_PTRACE
 AmbientCapabilities=
 NoNewPrivileges=yes
 ProtectSystem=strict

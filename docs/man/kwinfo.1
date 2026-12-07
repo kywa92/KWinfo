@@ -10,7 +10,9 @@ kwinfo \- Hardware monitor in the spirit of HWiNFO64
 .PP
 Double\-click a sensor for a live graph. Right\-click it to rename, hide, recolour or stop monitoring it, to set an alert, or to show its value in the system tray. The toolbar logs sensors to CSV files. Every setting is kept between runs.
 .PP
-Most sensors come from the kernel\*(Aqs hwmon drivers through \fI/sys\fR, with the labels and compute rules of the lm\-sensors configuration. Motherboard sensors need the kernel module for the board\*(Aqs Super I/O chip; \fBsensors\-detect\fR(8) finds it, and the installation guide lists the usual ones. Sensors that only root may read (CPU power from RAPL, core voltages, package C\-states, S.M.A.R.T. data, GPU engine load) come from \fBkwinfo\-helper\fR(8), a small system service that KWinfo starts through D\-Bus.
+The Services view, switched to at the top of the window, lists every system service, user service, desktop app, login session and container with the CPU, memory, GPU load and GPU memory it uses, from the cgroup v2 tree and the GPU drivers\*(Aq per\-client statistics. Right\-click a service to add it to the sensors, where it is graphed, logged, alerted on and shown in the tray like any sensor.
+.PP
+Most sensors come from the kernel\*(Aqs hwmon drivers through \fI/sys\fR, with the labels and compute rules of the lm\-sensors configuration. Motherboard sensors need the kernel module for the board\*(Aqs Super I/O chip; \fBsensors\-detect\fR(8) finds it, and the installation guide lists the usual ones. Sensors that only root may read (CPU power from RAPL, core voltages, package C\-states, S.M.A.R.T. data, GPU engine load), and the GPU use of other users\*(Aq processes, come from \fBkwinfo\-helper\fR(8), a small system service that KWinfo starts through D\-Bus.
 .SH OPTIONS
 .TP
 \fB\-\-mock\fR
@@ -70,7 +72,7 @@ Anything but 0 turns the log file off.
 .SH FILES
 .TP
 \fI~/.config/kwinfo/config.toml\fR
-The settings: theme, columns, polling period, graphs, and per\-sensor names, colours, hidden and disabled state, alerts and tray icons. \fI$XDG_CONFIG_HOME\fR replaces \fI~/.config\fR when set.
+The settings: theme, columns, polling period, graphs, per\-sensor names, colours, hidden and disabled state, alerts and tray icons, and the services added to the sensors. \fI$XDG_CONFIG_HOME\fR replaces \fI~/.config\fR when set.
 .TP
 \fI~/.local/share/kwinfo/logs/\fR
 The default folder for CSV logs.

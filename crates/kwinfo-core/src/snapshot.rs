@@ -361,6 +361,17 @@ impl Mirror {
             self.copy_files(&pmu.join("events"), |_| true);
         }
 
+        // Thermal zones: what they are, their temperature and their trip points.
+        for name in list_dir(&source.sys("class/thermal")) {
+            if !name.starts_with("thermal_zone") {
+                continue;
+            }
+            let zone = PathBuf::from("sys/class/thermal").join(&name);
+            self.copy_files(&zone, |f| {
+                matches!(f, "type" | "temp" | "mode") || f.starts_with("trip_point_")
+            });
+        }
+
         let dmi = PathBuf::from("sys/class/dmi/id");
         for file in DMI_FILES {
             self.copy(&dmi.join(file));
@@ -831,6 +842,20 @@ mod tests {
         let (_dir, dest, _) = snapshot_of_fixture();
         let original = listing(&fixture_root());
         assert_eq!(original.len(), 137);
+        assert_eq!(listing(&SysRoot::new(&dest)), original);
+    }
+
+    #[test]
+    fn thermal_zones_survive_a_snapshot() {
+        let laptop = crate::backends::test_support::x1carbon_root();
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("snapshot");
+        capture(&laptop, &dest).expect("capture succeeds");
+        let original = listing(&laptop);
+        assert!(
+            original.iter().any(|line| line.contains("| zone.TSKN |")),
+            "{original:#?}"
+        );
         assert_eq!(listing(&SysRoot::new(&dest)), original);
     }
 

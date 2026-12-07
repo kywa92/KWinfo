@@ -11,9 +11,15 @@ pub(crate) fn board_name(root: &SysRoot) -> Option<String> {
     let field = |name: &str| {
         read_string(&root.sys("class/dmi/id").join(name)).filter(|v| !is_placeholder(v))
     };
-    let (vendor, name) = match field("board_name") {
-        Some(board) => (field("board_vendor"), board),
-        None => (field("sys_vendor"), field("product_name")?),
+    // Lenovo puts the machine type (`21HMCTO1WW`) in the board and product names, and
+    // the model ("ThinkPad X1 Carbon Gen 11") in the product version.
+    let lenovo_model = field("sys_vendor")
+        .filter(|vendor| vendor.to_lowercase().starts_with("lenovo"))
+        .and_then(|vendor| Some((vendor, field("product_version")?)));
+    let (vendor, name) = match (lenovo_model, field("board_name")) {
+        (Some((vendor, model)), _) => (Some(vendor), model),
+        (None, Some(board)) => (field("board_vendor"), board),
+        (None, None) => (field("sys_vendor"), field("product_name")?),
     };
     let label = match vendor.as_deref().map(short_vendor) {
         Some(vendor) if !name.to_lowercase().starts_with(&vendor.to_lowercase()) => {
@@ -113,6 +119,14 @@ mod tests {
             "To be filled by O.E.M.\n",
         );
         assert_eq!(board_name(&root), None);
+    }
+
+    #[test]
+    fn lenovo_machines_go_by_their_model() {
+        assert_eq!(
+            board_name(&crate::backends::test_support::x1carbon_root()).as_deref(),
+            Some("Lenovo ThinkPad X1 Carbon Gen 11")
+        );
     }
 
     #[test]

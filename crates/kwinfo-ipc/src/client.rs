@@ -15,6 +15,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use kwinfo_core::services::{ClientReading, GpuClientSource};
 use kwinfo_core::{Backend, Channel, Device, Sample};
 use tracing::{debug, info, warn};
 
@@ -216,6 +217,7 @@ mod service {
                 Request::Capabilities => self.proxy.call("Capabilities", &()),
                 Request::Enumerate => self.proxy.call("Enumerate", &()),
                 Request::Sample => self.proxy.call("Sample", &()),
+                Request::DrmClients => self.proxy.call("DrmClients", &()),
             }
             .map_err(classify)?;
             serde_json::from_str(&json)
@@ -353,6 +355,9 @@ impl Drop for SessionLink {
 struct Data {
     devices: Vec<DeviceEntry>,
     samples: Vec<Sample>,
+    /// Every process's GPU clients, fetched with the samples once someone asked for them.
+    clients: Option<ClientReading>,
+    wants_clients: bool,
     /// Counts the answers to `Sample`, so that a tick can wait for a fresh one.
     sample_seq: u64,
     /// The devices changed since the sampler last enumerated.
@@ -423,6 +428,14 @@ impl HelperHandle {
         let _ = self.tx.send(Order::StopSession);
     }
 
+    /// The helper's view of every process's GPU clients, for the Services view. Until the
+    /// helper runs (and if it cannot read them), the source has none.
+    pub fn gpu_clients(&self) -> HelperGpuClients {
+        HelperGpuClients {
+            shared: Arc::clone(&self.shared),
+        }
+    }
+
     /// Waits until the first connection attempt has finished, or `timeout`.
     pub fn wait_settled(&self, timeout: Duration) -> HelperState {
         let deadline = Instant::now() + timeout;
@@ -441,6 +454,24 @@ impl HelperHandle {
         }
         drop(data);
         self.state()
+    }
+}
+
+/// Every process's GPU clients as the helper reads them. See [`HelperHandle::gpu_clients`].
+pub struct HelperGpuClients {
+    shared: Arc<Shared>,
+}
+
+impl GpuClientSource for HelperGpuClients {
+    fn clients(&mut self) -> Option<ClientReading> {
+        let running = match self.shared.state() {
+            HelperState::Running { capabilities, .. } => capabilities.gpu_clients,
+            _ => false,
+        };
+        let mut data = self.shared.data();
+        // From the next tick on, the worker fetches them with the samples.
+        data.wants_clients = true;
+        if running { data.clients.clone() } else { None }
     }
 }
 
@@ -574,6 +605,8 @@ struct Worker {
     link: Option<Box<dyn Link>>,
     retry_at: Option<Instant>,
     devices_at: Option<Instant>,
+    /// The connected helper answers [`Request::DrmClients`].
+    gpu_clients: bool,
 }
 
 impl Worker {
@@ -585,6 +618,7 @@ impl Worker {
             session: options.session,
             link: None,
             devices_at: None,
+            gpu_clients: false,
         }
     }
 
@@ -670,6 +704,7 @@ impl Worker {
             other => return Err(LinkError::Failed(format!("unexpected answer {other:?}"))),
         };
         self.fetch_devices(link)?;
+        self.gpu_clients = capabilities.gpu_clients;
         for note in &capabilities.notes {
             info!(target: "kwinfo::helper", "{note}");
         }
@@ -704,29 +739,54 @@ impl Worker {
         let refresh = self
             .devices_at
             .is_none_or(|t| t.elapsed() >= REFRESH_DEVICES);
+        let wants_clients = self.gpu_clients && self.shared.data().wants_clients;
         let result = (if refresh {
             self.fetch_devices(link.as_mut())
         } else {
             Ok(())
         })
-        .and_then(|()| link.call(&Request::Sample));
+        .and_then(|()| link.call(&Request::Sample))
+        .and_then(|samples| {
+            // In the same round, so that the tick that waits for the samples also gets
+            // the clients.
+            let clients = if wants_clients {
+                Some(link.call(&Request::DrmClients)?)
+            } else {
+                None
+            };
+            Ok((samples, clients))
+        });
         match result {
-            Ok(Response::Samples { samples }) => {
+            Ok((samples, clients)) => {
                 let mut data = self.shared.data();
-                data.samples = samples
-                    .into_iter()
-                    .map(|s| Sample::new(s.channel, s.value))
-                    .collect();
+                match samples {
+                    Response::Samples { samples } => {
+                        data.samples = samples
+                            .into_iter()
+                            .map(|s| Sample::new(s.channel, s.value))
+                            .collect();
+                    }
+                    other => {
+                        warn!(target: "kwinfo::helper", "unexpected answer to Sample: {other:?}");
+                    }
+                }
+                match clients {
+                    Some(Response::DrmClients { clients }) => {
+                        data.clients = Some((Instant::now(), Arc::new(clients)));
+                    }
+                    Some(other) => {
+                        warn!(target: "kwinfo::helper", "unexpected answer to DrmClients: {other:?}");
+                        data.clients = None;
+                    }
+                    None => {}
+                }
                 data.sample_seq += 1;
                 drop(data);
                 self.link = Some(link);
             }
-            Ok(other) => {
-                warn!(target: "kwinfo::helper", "unexpected answer to Sample: {other:?}");
-                self.link = Some(link);
-            }
             Err(err) => {
                 warn!(target: "kwinfo::helper", "lost the helper: {err:?}");
+                self.shared.data().clients = None;
                 self.shared.set_state(err.state());
                 // A lost service is looked for again soon; a lost session is not
                 // restarted, which would ask for the password again.

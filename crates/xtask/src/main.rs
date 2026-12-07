@@ -342,14 +342,20 @@ fn pages() -> Vec<Page> {
                  recolour or stop monitoring it, to set an alert, or to show its value in \
                  the system tray. The toolbar logs sensors to CSV files. Every setting is \
                  kept between runs.",
+                "The Services view, switched to at the top of the window, lists every \
+                 system service, user service, desktop app, login session and container \
+                 with the CPU, memory, GPU load and GPU memory it uses, from the cgroup v2 \
+                 tree and the GPU drivers' per-client statistics. Right-click a service to \
+                 add it to the sensors, where it is graphed, logged, alerted on and shown in \
+                 the tray like any sensor.",
                 "Most sensors come from the kernel's hwmon drivers through */sys*, with \
                  the labels and compute rules of the lm-sensors configuration. Motherboard \
                  sensors need the kernel module for the board's Super I/O chip; \
                  **sensors-detect**(8) finds it, and the installation guide lists the usual \
                  ones. Sensors that only root may read (CPU power from RAPL, core voltages, \
-                 package C-states, S.M.A.R.T. data, GPU engine load) come from \
-                 **kwinfo-helper**(8), a small system service that KWinfo starts through \
-                 D-Bus.",
+                 package C-states, S.M.A.R.T. data, GPU engine load), and the GPU use of \
+                 other users' processes, come from **kwinfo-helper**(8), a small system \
+                 service that KWinfo starts through D-Bus.",
             ],
             sections: vec![
                 ("ENVIRONMENT", kwinfo_environment),
@@ -358,10 +364,10 @@ fn pages() -> Vec<Page> {
                     vec![
                         Item(
                             "*~/.config/kwinfo/config.toml*",
-                            "The settings: theme, columns, polling period, graphs, and \
+                            "The settings: theme, columns, polling period, graphs, \
                              per-sensor names, colours, hidden and disabled state, alerts \
-                             and tray icons. *$XDG_CONFIG_HOME* replaces *~/.config* when \
-                             set.",
+                             and tray icons, and the services added to the sensors. \
+                             *$XDG_CONFIG_HOME* replaces *~/.config* when set.",
                         ),
                         Item(
                             "*~/.local/share/kwinfo/logs/*",
@@ -415,10 +421,11 @@ fn pages() -> Vec<Page> {
             section: "1",
             description: &[
                 "**kwinfo-cli** runs the sensor backends of **kwinfo**(1) without a window. \
-                 It lists what they read, shows what the privileged helper adds, bundles \
-                 diagnostic reports, and captures snapshots and recordings of the sensor \
-                 files that **kwinfo --replay** plays back on any computer: for \
-                 comparing with **sensors**(1), for bug reports and for test fixtures.",
+                 It lists what they read and what each service uses, shows what the \
+                 privileged helper adds, bundles diagnostic reports, and captures snapshots \
+                 and recordings of the sensor files that **kwinfo --replay** plays back on \
+                 any computer: for comparing with **sensors**(1), for bug reports and for \
+                 test fixtures.",
             ],
             sections: vec![
                 (
@@ -436,6 +443,12 @@ fn pages() -> Vec<Page> {
                             "**kwinfo-cli list --ids**",
                             "Every sensor with its value and the stable id that the \
                              settings file uses.",
+                        ),
+                        Item(
+                            "**kwinfo-cli services --sort memory**",
+                            "Every service, user service and app with the CPU, memory, GPU \
+                             load and GPU memory it uses, the largest memory first. Without \
+                             the helper, the GPU columns cover only your own processes.",
                         ),
                         Item(
                             "**kwinfo-cli helper --session**",
@@ -475,9 +488,11 @@ fn pages() -> Vec<Page> {
                  users, for **kwinfo**(1) and **kwinfo-cli**(1): CPU package, core, GT, \
                  DRAM and platform power from the RAPL energy counters; core voltages, \
                  power-limit status and package C-state residency from model-specific \
-                 registers; S.M.A.R.T. data through **smartctl**(8); and the engine load of \
-                 Intel GPUs from the i915 performance counters. It never writes to the \
-                 hardware and takes no paths or commands from its callers.",
+                 registers; S.M.A.R.T. data through **smartctl**(8); the engine load of \
+                 Intel GPUs from the i915 performance counters; and every process's GPU \
+                 clients, from the DRM per-client statistics in */proc/<pid>/fdinfo*, for \
+                 the Services view. It never writes to the hardware and takes no paths or \
+                 commands from its callers.",
                 "Nobody needs to run it by hand. As a D-Bus system service (**serve**) it \
                  is started through systemd by D-Bus activation on the first call to \
                  *io.github.kywa92.KWinfo.Helper*, and exits after two minutes without \

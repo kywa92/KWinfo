@@ -263,6 +263,14 @@ pub fn device(
         action!("device.monitoring", device = %id, enabled = disabled);
         config.update_device(id, |d| d.disabled = !disabled);
     }
+    if let Some(key) = kwinfo_core::services::key_of_device(id.as_str())
+        && ui
+            .button("Remove from sensors")
+            .on_hover_text("Take this service out of the sensor table; the Services view keeps it")
+            .clicked()
+    {
+        actions.push(TableAction::Unpin(key.to_string()));
+    }
     ui.separator();
     if ui
         .button("Copy values")

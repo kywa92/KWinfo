@@ -566,7 +566,7 @@ mod tests {
         assert!(is_recording(&out));
 
         let set = BackendSet::build(BackendChoice::Replay(out.clone()));
-        assert_eq!(set.backends.len(), 8, "the player and the seven backends");
+        assert_eq!(set.backends.len(), 9, "the player and the eight backends");
         assert!(
             set.notes
                 .iter()

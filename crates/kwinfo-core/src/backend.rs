@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use crate::model::{Channel, ChannelId, Device, Sample};
+use crate::model::{Channel, ChannelId, Device, DeviceId, Sample};
 
 /// A source of devices and readings: a sysfs tree, the privileged helper, NVML, or the
 /// mock generator. Backends are owned by the sampler thread and never touch the UI.
@@ -33,5 +33,13 @@ pub trait Backend: Send {
     /// changes. The default does nothing.
     fn set_disabled(&mut self, disabled: &HashSet<ChannelId>) {
         let _ = disabled;
+    }
+
+    /// Devices this backend reported and has dropped since, such as a service the user
+    /// unpinned. The sampler asks after every [`Backend::enumerate`] and removes them with
+    /// their channels, statistics and history. Only for devices that no other backend
+    /// adds channels to. The default retires nothing.
+    fn retired(&mut self) -> Vec<DeviceId> {
+        Vec::new()
     }
 }

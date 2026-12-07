@@ -1,6 +1,7 @@
 //! Visual regression snapshots of the Sensor Status table in both palettes: the default
 //! view, a customised view (hidden rows shown greyed, a renamed and a recoloured sensor,
-//! disabled monitoring, collapsed groups) and an open context menu.
+//! disabled monitoring, collapsed groups) and an open context menu; and of the Services
+//! view with a pinned service, and its context menu.
 //!
 //! They need a GPU (wgpu), so they are ignored by default and CI skips them:
 //!
@@ -17,11 +18,14 @@ use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
+use kwinfo_app::services::{self, ServicesState, ServicesView};
 use kwinfo_app::table::{self, TableState, TableView};
 use kwinfo_app::theme::{self, Palette, ThemeTokens};
 use kwinfo_core::mock::MockBackend;
+use kwinfo_core::services::ServiceTable;
 use kwinfo_core::{
-    Backend, ChannelId, ChannelSnapshot, Config, DeviceId, DeviceSnapshot, Rgb, Snapshot, Stats,
+    Backend, BackendChoice, ChannelId, ChannelSnapshot, Config, DeviceId, DeviceSnapshot, Rgb,
+    Snapshot, Stats,
 };
 
 /// A snapshot with fixed, seed-determined values, so the picture is reproducible.
@@ -194,4 +198,84 @@ fn sensor_table_menu_dark() {
 #[ignore = "renders with wgpu; run with --ignored on a machine with a GPU"]
 fn sensor_table_menu_light() {
     context_menu(Palette::Light, "sensor_table_menu_light");
+}
+
+/// The mock services at their third poll: the mock's values follow its poll count only.
+fn fixed_services() -> ServiceTable {
+    let (mut backend, handle) = kwinfo_core::services::backend_for(&BackendChoice::Mock, None);
+    handle.set_view_open(true);
+    backend.enumerate().unwrap();
+    let mut out = Vec::new();
+    for _ in 0..3 {
+        backend.sample(&mut out).unwrap();
+    }
+    ServiceTable::clone(&handle.table())
+}
+
+fn services_harness(palette: Palette) -> Harness<'static, ServicesState> {
+    let table = fixed_services();
+    let pinned = vec!["system:jellyfin.service".to_string()];
+    let tokens: &'static ThemeTokens = ThemeTokens::for_palette(palette);
+    Harness::builder()
+        .with_size(egui::vec2(780.0, 400.0))
+        .with_pixels_per_point(1.0)
+        .with_theme(palette.egui_theme())
+        .with_context_setup(theme::install)
+        .wgpu()
+        .build_ui_state(
+            move |ui, state: &mut ServicesState| {
+                egui::Frame::new().fill(tokens.table_bg).show(ui, |ui| {
+                    let view = ServicesView {
+                        table: &table,
+                        tokens,
+                        pinned: &pinned,
+                        filter: "",
+                    };
+                    services::show(ui, view, state);
+                });
+            },
+            ServicesState::default(),
+        )
+}
+
+fn services_table(palette: Palette, name: &str) {
+    let mut harness = services_harness(palette);
+    harness.run();
+    assert!(harness.query_by_label("Files (alex)").is_some());
+    harness.snapshot(name);
+}
+
+fn services_menu(palette: Palette, name: &str) {
+    let mut harness = services_harness(palette);
+    harness.run();
+    harness
+        .get_by_label("Firefox Web Browser")
+        .click_secondary();
+    harness.run();
+    assert!(harness.query_by_label("Add to sensors").is_some());
+    harness.snapshot(name);
+}
+
+#[test]
+#[ignore = "renders with wgpu; run with --ignored on a machine with a GPU"]
+fn services_table_dark() {
+    services_table(Palette::Dark, "services_table_dark");
+}
+
+#[test]
+#[ignore = "renders with wgpu; run with --ignored on a machine with a GPU"]
+fn services_table_light() {
+    services_table(Palette::Light, "services_table_light");
+}
+
+#[test]
+#[ignore = "renders with wgpu; run with --ignored on a machine with a GPU"]
+fn services_menu_dark() {
+    services_menu(Palette::Dark, "services_menu_dark");
+}
+
+#[test]
+#[ignore = "renders with wgpu; run with --ignored on a machine with a GPU"]
+fn services_menu_light() {
+    services_menu(Palette::Light, "services_menu_light");
 }

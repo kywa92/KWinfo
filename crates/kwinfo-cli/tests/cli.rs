@@ -1,11 +1,16 @@
-//! Runs the `kwinfo-cli` binary against the synthetic fixture: `list --replay` and a
-//! `snapshot` round trip, as a user would on the 8700K.
+//! Runs the `kwinfo-cli` binary against the synthetic fixtures: `list --replay` and a
+//! `snapshot` round trip, as a user would on the 8700K, and `services --replay` and
+//! `list --replay` of the X1 Carbon.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/synthetic-8700k")
+}
+
+fn laptop() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/synthetic-x1carbon")
 }
 
 fn cli(args: &[&str]) -> Output {
@@ -68,6 +73,59 @@ fn list_replays_the_fixture() {
         "{fahrenheit}"
     );
     assert!(fahrenheit.contains("coretemp.temp1_input"), "{fahrenheit}");
+}
+
+#[test]
+fn list_shows_the_laptops_temperatures_and_gpu_memory() {
+    let out = stdout(&cli(&["list", "--replay", laptop().to_str().unwrap()]));
+    assert_eq!(
+        groups(&out),
+        [
+            "CPU [#0]: Intel Core i7-1365U",
+            "Lenovo ThinkPad X1 Carbon Gen 11 (ThinkPad EC)",
+            "Memory",
+            "GPU [#0]: Intel Iris Xe Graphics",
+            "ACPI Thermal Zone",
+            "Intel Wi-Fi",
+            "Thermal Zones",
+        ]
+    );
+    let gpu_memory = out
+        .lines()
+        .find(|l| l.trim_start().starts_with("GPU Memory Used"))
+        .unwrap_or_else(|| panic!("no GPU Memory Used row: {out}"));
+    assert!(gpu_memory.contains("626.0 MB"), "{gpu_memory}");
+}
+
+#[test]
+fn services_lists_the_laptops_units_by_memory() {
+    let out = stdout(&cli(&[
+        "services",
+        "--replay",
+        laptop().to_str().unwrap(),
+        "--sort",
+        "memory",
+        "--keys",
+    ]));
+    let lines: Vec<&str> = out.lines().collect();
+    assert!(lines[0].starts_with("Service "), "{out}");
+    assert!(lines[0].ends_with("GPU Memory  Key"), "{out}");
+    assert!(lines[1].starts_with("Firefox Web Browser (sam) "), "{out}");
+    assert!(lines[1].ends_with("app:1000:firefox_firefox"), "{out}");
+    assert!(
+        out.contains("18 services · CPU 0.0 % · Memory "),
+        "the totals: {out}"
+    );
+    assert!(out.contains(" · GPU memory 626.0 MB"), "{out}");
+    assert!(
+        !out.contains("only your processes"),
+        "a captured tree is readable: {out}"
+    );
+
+    // The desktop fixture has no cgroup tree; the command says so.
+    let out = stdout(&cli(&["services", "--replay", fixture().to_str().unwrap()]));
+    assert!(out.contains("no cgroup v2 hierarchy"), "{out}");
+    assert!(out.contains("No services found."), "{out}");
 }
 
 #[test]

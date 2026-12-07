@@ -16,6 +16,8 @@ Decisions taken from your answers:
 | Root-only data | Separate `kwinfo-helper` service: systemd + D-Bus + polkit. `pkexec` fallback for the AppImage |
 | v1 scope | Sensor Status window + graph windows only. No System Summary, no hardware tree |
 | First test machine | Intel Core i7-8700K + Intel UHD 630 iGPU. Later: AMD CPU + NVIDIA GPU, then Intel CPU + NVIDIA GPU |
+| Targets from M7 | A ThinkPad X1 Carbon (Gen 11 or older, `i915`) on Ubuntu 24.04, and a Debian 13 server with its own desktop. Both Intel with integrated graphics |
+| Scope after v1 | Per-service CPU, memory, GPU load and GPU memory (M7, section 3.8). The server runs the same window as the laptop |
 
 Assumptions I made. Change any of them and the plan adjusts, nothing below is locked to them:
 
@@ -273,6 +275,52 @@ disabled), `channels` (per `ChannelId`: hidden, label, colour, tray, disabled, a
 `graphs` (channel, size, position, y-range, autofit, panel-or-window). Saved debounced on
 change and on quit ("Save & Quit").
 
+### 3.8 Per-service usage (M7)
+
+A **service** is a systemd unit with its own cgroup. KWinfo lists every `.service` and
+`.scope` cgroup in the cgroup v2 hierarchy (`/sys/fs/cgroup`). It looks inside
+`user@UID.service`, so a user's own services and desktop apps get rows of their own, and
+inside no other unit: a service that delegates its cgroup (a container runtime) or a
+container's scope is one row with everything below it. Desktop apps run as
+`app[-<launcher>]-<app id>-<random>.scope`; all instances of one app for one user become
+one row, named from the app's `.desktop` file.
+
+| Column | Source | Without the helper |
+|---|---|---|
+| CPU | `cpu.stat` `usage_usec`, the change over a tick as % of all CPUs (the scale of Total CPU Usage) | yes |
+| Memory | `memory.current`, what `systemctl status` reports | yes |
+| GPU | DRM fdinfo engine time (`drm-engine-<class>` in ns for i915; `drm-cycles-` over `drm-total-cycles-` for xe). The busiest engine class, as Windows Task Manager does it; every engine on hover | own processes only |
+| GPU memory | DRM fdinfo `drm-resident-<region>`, summed over the regions (`system0` and `stolen-system0` on an integrated GPU) | own processes only |
+
+GPU clients are found through `/proc/<pid>/fd` links to `/dev/dri/*` and read from
+`/proc/<pid>/fdinfo/<fd>`. A client that several descriptors or processes share counts
+once (`drm-pdev` and `drm-client-id`) and belongs to the unit that holds its process's
+cgroup. New processes are looked at every tick and all processes every 30 s; known
+clients are read every tick. Reading other users' processes (every system service) takes
+`CAP_SYS_PTRACE`, so the helper answers a new `DrmClients` request and gets that
+capability in its unit's bounding set; the `ptrace()` call itself stays outside its
+syscall filter. i915 reports engine time since Linux 5.19 and memory since 6.8; Ubuntu
+24.04 ships 6.8 and Debian 13 ships 6.12.
+
+The GPU group gets a **GPU Memory Used** row: the resident memory of every client.
+Buffers that two programs share, such as a window's buffers that the compositor also
+holds, count in both, there and per service. The kernel keeps no total for an integrated
+GPU.
+
+Cost: the cgroup files are read only while the Services view is open or a service is
+pinned, and then only for the units needed; the cgroup tree is walked every 5 s. GPU
+clients are read every tick when every process's can be read (through the helper, as
+root, or from a captured tree), for GPU Memory Used; otherwise only while the view is open
+or a service is pinned. A captured tree without processes, as `kwinfo-cli snapshot`
+writes it, has no GPU figures rather than zeros.
+
+**Pinning.** "Add to sensors" makes a service a device group of the sensor table
+(`svc:<kind>:<name>`, rows CPU Usage, Memory Used, GPU Load and GPU Memory Used), so that
+graphs, logging, alerts and tray values work for it like for any sensor. Pins are saved
+by service key, which survives restarts and new app instances. "Remove from sensors"
+drops the group: backends can now retire devices, which the sampler did not support
+before.
+
 ## 4. UI design
 
 ### 4.1 Sensor Status window
@@ -364,6 +412,16 @@ Modal `egui::Window`s with tabs: General, Theme, Columns, Logging, Helper, Hidde
 Alerts. The Setup dialog (section 3.5) appears automatically when sensors are missing and
 lists concrete fixes: load a module, run `sensors-detect`, install `smartmontools`, install
 the helper.
+
+### 4.5 Services view (M7)
+
+A Sensors | Services switch at the top of the main window. The Services table has the
+columns Service, Type (System service, User service, App, Login session, Container,
+System), CPU, Memory, GPU and GPU Memory. It is sorted by CPU at first; a click on a
+header sorts by that column, and the Ctrl+F filter applies to it. A line above the table
+gives the totals and says whose processes the GPU columns cover. Right-click: Add to
+sensors / Remove from sensors, Show CPU, memory, GPU or GPU memory graph (each pins the
+service first), Copy unit name. Double-click opens the CPU graph.
 
 ## 5. Dark and light mode
 
@@ -469,6 +527,18 @@ AMD "Enhanced" sensors without `ryzen_smu`, NVIDIA per-rail voltages (NVML does 
 them), Super I/O chips with no in-tree driver, chipset temperatures on boards without a
 vendor driver, UPS data beyond what USB HID exposes (NUT backend planned for v1.x), USB-only
 coolers not covered by in-tree hwmon drivers (`liquidctl` bridge planned later).
+
+### 6.4 The X1 Carbon and the Debian server (M7)
+
+| Machine | Rows | Source |
+|---|---|---|
+| X1 Carbon, Gen 11 or older | CPU Package and per-core temperatures (P- and E-cores on Gen 10 and 11) | `coretemp` |
+| | ThinkPad EC temperatures (labels CPU and GPU where the kernel gives them) and the fan | `thinkpad` hwmon; sensors the EC reports as absent are dropped |
+| | Skin, charger and other platform sensors that have no hwmon device (`SEN1`… on ThinkPads, `TCPU`, `TSKN`) | new `thermal` backend over `/sys/class/thermal` |
+| | ACPI zone, PCH, Wi-Fi and NVMe temperatures | `acpitz`, `pch_*`, `iwlwifi` and `nvme` hwmon |
+| | Battery | `power_supply` |
+| Debian 13 server | CPU and NVMe temperatures, SATA with `drivetemp` loaded, the Super I/O chip where a driver exists, S.M.A.R.T. | `coretemp`, `nvme`, `drivetemp`, Super I/O hwmon, helper |
+| Both | GPU clocks and loads; package, core and GT power; per-service usage | `intel_gpu`, helper, section 3.8 |
 
 ## 7. Packaging
 
@@ -598,6 +668,7 @@ Each milestone ends in a runnable state. Sizes are rough solo-developer estimate
 | M4 | Helper | `kwinfo-ipc`, D-Bus service with polkit, RAPL/MSR/S.M.A.R.T./i915 PMU providers, client backend, `--stdio` and `--install`, Setup dialog, systemd hardening | ~2 weeks |
 | M5 | Logging, tray, alerts | CSV logger, `ksni` tray with value bitmaps, alerts and notifications, autostart, start minimised | ~1.5 weeks |
 | M6 | Packaging and 0.1.0 | cargo-deb, AppImage, release workflow, docs for modules/sensors-detect/it87/nct6683, first release | ~1 week |
+| M7 | Services and laptop temperatures | `thermal` backend, ThinkPad EC cleanup, per-service CPU, memory, GPU and GPU memory, the helper's `DrmClients`, Services view with pinning, GPU Memory Used, `kwinfo-cli services` | ~2 weeks |
 
 Post-v1, in order: AMD CPU, NVIDIA GPU, AMD GPU, NUT for UPS, `liquidctl` bridge, Flatpak,
 on-screen overlay, remote JSON API.
@@ -646,5 +717,5 @@ directly is simpler), `amdgpu-sysfs` (LGPL-3).
 
 ## 12. Next step
 
-Start M0: initialise the repository, create the workspace and CI, and get the eframe shell
-running on the Mac with the mock backend and both themes.
+M7 (sections 3.8, 4.5 and 6.4), then a test round on the X1 Carbon and the Debian server
+with `kwinfo-cli report` from each.

@@ -14,7 +14,10 @@ settings dialog, with every setting remembered between runs); every sensor has a
 graph, in its own window or in a panel of the main window; the privileged helper adds the
 root-only sensors (RAPL power, core VIDs and package C-states from MSRs, S.M.A.R.T., GPU
 engine load); and sensors can be logged to CSV, watched with alerts, and shown in the
-system tray. KWinfo ships as a `.deb`, an AppImage and a `kwinfo-cli` tarball. See
+system tray. KWinfo ships as a `.deb`, an AppImage and a `kwinfo-cli` tarball. Milestone
+M7 adds a Services view (CPU, memory, GPU load and GPU memory per systemd service and
+desktop app) and laptop temperatures (firmware thermal zones, the ThinkPad EC), aimed at a
+ThinkPad X1 Carbon on Ubuntu 24.04 and an Intel server on Debian 13. See
 [PLAN.md](PLAN.md) for the full design and the milestone list.
 
 ## Installing
@@ -122,6 +125,39 @@ The row and toolbar icons are painted vector shapes rather than Phosphor glyphs:
   system tray as a small icon; hover for the full reading, click to show or hide KWinfo.
   While anything is in the tray, closing the window hides it there (on Wayland it is
   minimised). KDE shows tray items as they are; GNOME needs the AppIndicator extension.
+
+## Services
+
+The switch at the top of the window changes to the Services view: every system service,
+user service, desktop app, login session and container, with the CPU, memory, GPU load and
+GPU memory it uses.
+
+![The Services view, dark theme](docs/screenshots/services-dark.png)
+
+- **CPU** is the share of all CPUs over the last poll, on the scale of Total CPU Usage.
+  **Memory** is what `systemctl status` shows. Both come from the cgroup v2 tree under
+  `/sys/fs/cgroup` and need no privileges.
+- **GPU** is the load of the GPU engine the service uses most (render, video, copy, …);
+  hover a row for every engine. **GPU Memory** is the GPU buffers the service holds. Both
+  come from the GPU driver's per-client statistics (DRM fdinfo). Intel's `i915` reports
+  engine time since Linux 5.19 and memory since 6.8, so Ubuntu 24.04 and Debian 13 have
+  both. A buffer that two programs share, such as a window's that the compositor also
+  holds, counts for both.
+- Every system service runs as another user, and reading other users' processes needs
+  the helper. Without it, the GPU columns cover only your own processes, and the line
+  above the table says so.
+- All windows of one app are one row; another user's rows say whose they are. Click a
+  header to sort by it; Ctrl+F filters by name, unit, type or user.
+- Right-click a service → *Add to sensors* to make it a group of the sensor table (CPU
+  Usage, Memory Used, GPU Load, GPU Memory Used), with graphs, logging, alerts and tray
+  values like any sensor. *Show CPU graph* and the other graph items add it first, and a
+  double-click opens its CPU graph. Added services are remembered by unit or app id.
+- Each GPU gets a **GPU Memory Used** row in the sensor table, the GPU buffers of every
+  process, once every process can be read.
+- KWinfo reads the cgroup files only while the view is open or a service is added.
+
+From a terminal, `kwinfo-cli services` prints the same table; `--sort memory` sorts it,
+and `--keys` adds the keys that `config.toml` uses for added services.
 
 ## Settings
 
@@ -231,6 +267,9 @@ The backend tests parse the fixture trees in `tests/fixtures/`; the complete lis
 the synthetic i7-8700K fixture is compared with
 `crates/kwinfo-core/tests/expected/synthetic-8700k.txt` (regenerate it with
 `UPDATE_EXPECT=1 cargo test -p kwinfo-core --test synthetic_8700k` and review the diff).
+The synthetic X1 Carbon fixture adds a laptop's thermal zones, the ThinkPad EC, a cgroup
+tree and GPU clients; `crates/kwinfo-core/tests/synthetic_x1carbon.rs` replays it with the
+services backend, as the window does.
 
 Linux-only code can be type-checked from macOS once the target is installed
 (`rustup target add x86_64-unknown-linux-gnu`):
@@ -246,16 +285,18 @@ cargo test -p kwinfo-app --test snapshots -- --ignored
 ```
 
 compares the Sensor Status table (default, customised with hidden, renamed, recoloured and
-disabled rows, and with a context menu open, each in both themes) against the committed
-pictures in `crates/kwinfo-app/tests/snapshots/` (set `UPDATE_SNAPSHOTS=true` to accept
-changes), and
+disabled rows, and with a context menu open, each in both themes) and the Services view
+(with an added service, and with its menu open) against the committed pictures in
+`crates/kwinfo-app/tests/snapshots/` (set `UPDATE_SNAPSHOTS=true` to accept changes), and
 
 ```bash
 cargo test -p kwinfo-app --test preview -- --ignored
 ```
 
 renders the whole window into `target/preview/*.png` for a quick look: both themes, the
-settings tabs, the context menu, the filter, the dialogs and the replayed 8700K fixture.
+settings tabs, the context menu, the filter, the dialogs, the Services view and the
+replayed 8700K and X1 Carbon fixtures. Its `screenshots` test also writes the pictures in
+`docs/screenshots/`.
 
 ## Layout
 

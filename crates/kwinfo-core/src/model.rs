@@ -226,6 +226,8 @@ pub enum Category {
     Psu,
     Cooler,
     Other,
+    /// A service the user pinned from the Services view.
+    Service,
 }
 
 impl Category {
@@ -243,6 +245,7 @@ impl Category {
             Category::Psu => "PSU",
             Category::Cooler => "Cooler",
             Category::Other => "Other",
+            Category::Service => "Service",
         }
     }
 }

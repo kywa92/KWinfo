@@ -3,7 +3,8 @@
 
 use std::time::{Duration, Instant};
 
-use kwinfo_core::{Channel, Device};
+use kwinfo_core::services::{ClientScanner, GpuClient};
+use kwinfo_core::{Channel, Device, SysRoot};
 use kwinfo_ipc::{Capabilities, DeviceEntry, PROTOCOL_VERSION, Request, Response, SampleEntry};
 use tracing::{debug, info};
 
@@ -13,16 +14,56 @@ use crate::providers::{self, Provider, Sources};
 /// average over at least this long (see `providers::rapl::MIN_WINDOW`).
 pub const MIN_SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
 
+/// Why [`Capabilities::gpu_clients`] is off although the helper looks for GPU clients.
+pub const GPU_CLIENTS_NOTE: &str = "The helper cannot read other users' processes \
+     (CAP_SYS_PTRACE is missing), so the Services view's GPU columns cover only yours.";
+
 struct Slot {
     provider: Box<dyn Provider>,
     devices: Vec<(Device, Vec<Channel>)>,
     scanned: Option<Instant>,
 }
 
+/// Every process's GPU clients, for [`Request::DrmClients`].
+struct Clients {
+    scanner: ClientScanner,
+    /// Whether the last scan could read every process; `None` before the first.
+    reads_all: Option<bool>,
+    last: Option<(Instant, Vec<GpuClient>)>,
+}
+
+impl Clients {
+    fn read(&mut self, now: Instant) -> Vec<GpuClient> {
+        if let Some((then, clients)) = &self.last
+            && now.saturating_duration_since(*then) < MIN_SAMPLE_INTERVAL
+        {
+            return clients.clone();
+        }
+        let scan = self.scanner.scan(now);
+        if scan.denied > 0 {
+            debug!(
+                processes = scan.denied,
+                "GPU clients of some processes are unreadable"
+            );
+        }
+        self.reads_all = Some(scan.denied == 0);
+        self.last = Some((now, scan.clients.clone()));
+        scan.clients
+    }
+
+    fn reads_all(&mut self, now: Instant) -> bool {
+        if self.reads_all.is_none() {
+            self.read(now);
+        }
+        self.reads_all == Some(true)
+    }
+}
+
 /// The helper's state: its providers, what they found, and the last readings.
 pub struct Helper {
     slots: Vec<Slot>,
     last: Option<(Instant, Vec<SampleEntry>)>,
+    clients: Option<Clients>,
     clock: Box<dyn Fn() -> Instant + Send>,
 }
 
@@ -38,13 +79,24 @@ impl Helper {
                 })
                 .collect(),
             last: None,
+            clients: None,
             clock: Box::new(Instant::now),
         }
     }
 
-    /// Every provider, reading `sources`.
+    /// Every provider, and the GPU clients, reading `sources`.
     pub fn with_sources(sources: &Sources) -> Self {
-        Self::new(providers::all(sources))
+        Self::new(providers::all(sources)).with_gpu_clients(sources.root.clone())
+    }
+
+    /// Answers [`Request::DrmClients`] from the processes under `root`.
+    pub fn with_gpu_clients(mut self, root: SysRoot) -> Self {
+        self.clients = Some(Clients {
+            scanner: ClientScanner::new(root),
+            reads_all: None,
+            last: None,
+        });
+        self
     }
 
     /// Replaces the clock, for tests.
@@ -68,7 +120,7 @@ impl Helper {
             },
             Request::Capabilities => {
                 self.scan_due(now);
-                Response::Capabilities(self.capabilities())
+                Response::Capabilities(self.capabilities(now))
             }
             Request::Enumerate => {
                 self.scan_due(now);
@@ -82,6 +134,14 @@ impl Helper {
                     samples: self.sample(now),
                 }
             }
+            Request::DrmClients => match &mut self.clients {
+                Some(clients) => Response::DrmClients {
+                    clients: clients.read(now),
+                },
+                None => Response::Error {
+                    message: "this helper does not read GPU clients".to_string(),
+                },
+            },
         }
     }
 
@@ -146,7 +206,7 @@ impl Helper {
         samples
     }
 
-    fn capabilities(&self) -> Capabilities {
+    fn capabilities(&mut self, now: Instant) -> Capabilities {
         let mut caps = Capabilities::default();
         for slot in &self.slots {
             let status = slot.provider.status();
@@ -159,6 +219,12 @@ impl Helper {
             };
             *flag = status.available;
             caps.notes.extend(status.note);
+        }
+        if let Some(clients) = &mut self.clients {
+            caps.gpu_clients = clients.reads_all(now);
+            if !caps.gpu_clients {
+                caps.notes.push(GPU_CLIENTS_NOTE.to_string());
+            }
         }
         caps
     }
@@ -264,6 +330,64 @@ mod tests {
         assert!(caps.rapl);
         assert!(!caps.msr);
         assert_eq!(caps.notes, ["The msr kernel module is not loaded"]);
+    }
+
+    fn laptop() -> SysRoot {
+        SysRoot::new(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/fixtures/synthetic-x1carbon"),
+        )
+    }
+
+    #[test]
+    fn gpu_clients_come_from_every_process() {
+        let now = Arc::new(Mutex::new(Instant::now()));
+        let clock = Arc::clone(&now);
+        let mut helper = Helper::new(Vec::new())
+            .with_gpu_clients(laptop())
+            .with_clock(move || *clock.lock().unwrap());
+        let Response::Capabilities(caps) = helper.handle(&Request::Capabilities) else {
+            panic!();
+        };
+        assert!(caps.gpu_clients);
+        assert!(caps.notes.is_empty(), "{:?}", caps.notes);
+        assert_eq!(caps.summary(), "per-service GPU use");
+
+        let Response::DrmClients { clients } = helper.handle(&Request::DrmClients) else {
+            panic!();
+        };
+        // Seven clients; the descriptors and processes that share one count once.
+        assert_eq!(clients.len(), 7);
+        let jellyfin = clients.iter().find(|c| c.client_id == 5).unwrap();
+        assert_eq!(jellyfin.cgroup, "system.slice/jellyfin.service");
+        assert_eq!(jellyfin.resident, Some(96 << 20));
+
+        *now.lock().unwrap() += Duration::from_millis(100);
+        let Response::DrmClients { clients: again } = helper.handle(&Request::DrmClients) else {
+            panic!();
+        };
+        assert_eq!(again, clients, "repeated within 250 ms");
+    }
+
+    #[test]
+    fn unreadable_processes_turn_gpu_clients_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let proc_dir = dir.path().join("proc/42");
+        std::fs::create_dir_all(&proc_dir).unwrap();
+        std::fs::write(proc_dir.join("cgroup"), "0::/system.slice/x.service\n").unwrap();
+        // /proc/42 exists but its descriptors cannot be listed: another user's process.
+        let mut helper = Helper::new(Vec::new()).with_gpu_clients(SysRoot::new(dir.path()));
+        let Response::Capabilities(caps) = helper.handle(&Request::Capabilities) else {
+            panic!();
+        };
+        assert!(!caps.gpu_clients);
+        assert_eq!(caps.notes, [GPU_CLIENTS_NOTE]);
+
+        let mut plain = Helper::new(Vec::new());
+        assert!(matches!(
+            plain.handle(&Request::DrmClients),
+            Response::Error { .. }
+        ));
     }
 
     #[test]

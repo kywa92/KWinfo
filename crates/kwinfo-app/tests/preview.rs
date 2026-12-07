@@ -14,7 +14,7 @@ use std::time::Duration;
 use egui::{Key, Modifiers, Role};
 use egui_kittest::kittest::Queryable as _;
 use egui_kittest::{Harness, SnapshotOptions};
-use kwinfo_app::app::{KwinfoApp, Startup};
+use kwinfo_app::app::{KwinfoApp, MainView, Startup};
 use kwinfo_app::settings::SettingsTab;
 use kwinfo_app::theme::ThemeMode;
 use kwinfo_core::config::GraphEntry;
@@ -214,6 +214,47 @@ fn app_window_filter() {
     write(&mut harness, "app_filter_dark");
 }
 
+/// Switches to the Services view and lets its first polls arrive.
+fn show_services(harness: &mut Harness<'_, KwinfoApp>) {
+    harness.state_mut().set_view(MainView::Services);
+    harness.run_steps(2);
+    std::thread::sleep(Duration::from_millis(400));
+    harness.run_steps(6);
+}
+
+#[test]
+#[ignore = "renders with wgpu; run with --ignored on a machine with a GPU"]
+fn app_window_services() {
+    let mut config = Config::default();
+    config.services.set_pinned("system:jellyfin.service", true);
+    for (mode, name) in [
+        (ThemeMode::Dark, "app_services_dark"),
+        (ThemeMode::Light, "app_services_light"),
+    ] {
+        let mut harness = app(BackendChoice::Mock, mode, config.clone());
+        show_services(&mut harness);
+        write(&mut harness, name);
+    }
+}
+
+#[test]
+#[ignore = "renders with wgpu; run with --ignored on a machine with a GPU"]
+fn app_window_x1carbon() {
+    // The real Linux backends and the services reading the synthetic X1 Carbon fixture:
+    // ThinkPad and ACPI temperatures, systemd units and i915 GPU clients. The captured
+    // files do not change, so CPU and GPU load stay at zero.
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/synthetic-x1carbon");
+    let mut harness = app(
+        BackendChoice::Replay(fixture),
+        ThemeMode::Dark,
+        Config::default(),
+    );
+    write(&mut harness, "app_x1carbon_dark");
+    show_services(&mut harness);
+    write(&mut harness, "app_x1carbon_services_dark");
+}
+
 #[test]
 #[ignore = "renders with wgpu; run with --ignored on a machine with a GPU"]
 fn app_window_replay() {
@@ -350,6 +391,19 @@ fn screenshots() {
     harness.get_by_label("Core #2").click_secondary();
     harness.run_steps(4);
     publish(&mut harness, "context-menu-dark");
+
+    // The Services view, one service added to the sensors (its row has the mark).
+    let mut config = Config::default();
+    config.services.set_pinned("system:jellyfin.service", true);
+    let mut harness = app_sized(
+        BackendChoice::Mock,
+        ThemeMode::Dark,
+        config,
+        egui::vec2(820.0, 480.0),
+        Duration::from_secs(1),
+    );
+    show_services(&mut harness);
+    publish(&mut harness, "services-dark");
 }
 
 /// The Helper tab: not installed (with Install and Run offered), and running with a note
@@ -367,6 +421,7 @@ fn app_window_helper_tab() {
             msr: false,
             smart: true,
             gpu_pmu: true,
+            gpu_clients: true,
             notes: vec![
                 "The msr kernel module is not loaded, so core VIDs, power limits and package \
                  C-states are missing: sudo modprobe msr (kwinfo-helper install loads it at \

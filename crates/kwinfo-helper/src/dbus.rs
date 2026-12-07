@@ -172,6 +172,14 @@ impl Service {
     ) -> fdo::Result<String> {
         self.answer(&header, connection, Request::Sample).await
     }
+
+    async fn drm_clients(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> fdo::Result<String> {
+        self.answer(&header, connection, Request::DrmClients).await
+    }
 }
 
 /// Owns the service name on the system bus and serves until idle.
@@ -248,6 +256,9 @@ mod tests {
         );
         let caps: String = proxy.call("Capabilities", &()).unwrap();
         assert!(caps.contains("\"type\":\"capabilities\""), "{caps}");
+        // This helper has no GPU client scanner; the method still exists.
+        let clients: String = proxy.call("DrmClients", &()).unwrap();
+        assert!(clients.contains("\"type\":\"error\""), "{clients}");
     }
 
     #[test]
