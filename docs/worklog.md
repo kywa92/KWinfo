@@ -1,0 +1,404 @@
+# KWinfo work log
+
+What has been done in this repository, how it was checked, what is still unverified, and
+the conventions to keep. It is written for coding agents that pick the work up. People
+should read [worklog.html](worklog.html), which tells the same story in plainer words.
+[PLAN.md](../PLAN.md) is the design and [CHANGELOG.md](../CHANGELOG.md) is what users
+see. Add every piece of work to both log files.
+
+Last updated 2026-12-07, after M7.
+
+## Where things stand
+
+- Milestones M0–M7 are done; PLAN.md's milestone table lists them. M0–M6 are on `main`
+  and pushed, and CI passed on M6 (`1267c54`). M7 was committed on 2026-12-07 as
+  `b61f008` on the branch `claude/m7-services` and was not pushed at the time of writing.
+- `v0.1.0` is not tagged. It waits for the owner's test of the release packages on the
+  first target machine, an Intel Core i7-8700K with UHD 630 graphics, and for the fixes
+  that test brings. Pushing a `v*` tag drafts the GitHub release: ask before doing it.
+- M7 added two targets, both Intel with integrated graphics:
+  - a ThinkPad X1 Carbon, Gen 11 or older (`i915`, not `xe`), on Ubuntu 24.04 (Linux 6.8);
+  - a Debian 13 server (Linux 6.12) that has its own desktop and runs the same window
+    (no TUI).
+
+  Later targets in PLAN.md: an AMD CPU with an NVIDIA GPU, then an Intel CPU with an
+  NVIDIA GPU.
+- Open question: is the Debian server the i7-8700K machine? Ask before assuming.
+- Nothing has run on any target machine yet. Every Linux reader is tested on macOS
+  against fixture trees. The packages were built, linted and smoke-tested in Linux
+  containers (M6).
+
+## Conventions
+
+- Commit or push only when asked; each push needs its own approval.
+- Stage files by explicit path.
+- A milestone commit's subject is `feat: <what> (Mn)`. Its body is prose: what changed,
+  why, any `Cargo.lock` movement, and what is unverified. It ends with
+  `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- Fixtures are hand-built or scrubbed captures. The people in them are `sam` (uid 1000)
+  and `alex` (uid 1001). They hold no real names, serial numbers, WWNs or MAC addresses.
+- Keep these in step with the code:
+  - README.md;
+  - CHANGELOG.md, whose 0.1.0 section stays undated until the release;
+  - PLAN.md's as-built notes;
+  - docs/;
+  - the man pages;
+  - the AppStream metadata.
+
+  `cargo xtask man` writes the man pages from each binary's `args.rs`, which may use
+  only `clap` and `std`.
+
+## Building and checking
+
+Rust 1.99.1 is pinned in `rust-toolchain.toml`, the MSRV is 1.88, and the edition is
+2024, so let chains are fine. On the development Mac, rustup comes from Homebrew and is
+keg-only:
+
+```sh
+export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
+```
+
+Before a commit, run what CI runs:
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo xtask man --check
+cargo deny check
+```
+
+CI runs on Ubuntu 22.04 and macOS. It also validates the desktop entry, the AppStream
+metadata, the D-Bus and polkit XML, the shell scripts and the workflows.
+
+The picture tests need a GPU (wgpu), so they are `#[ignore]`d and CI skips them. Run
+them on the Mac:
+
+```sh
+cargo test -p kwinfo-app --test snapshots --test graph_snapshots -- --ignored
+```
+
+- `UPDATE_SNAPSHOTS=true` accepts changed pictures.
+- A failure leaves `*.new.png` and `*.diff.png` behind; git ignores both.
+- `cargo test -p kwinfo-app --test preview -- --ignored` renders every surface into
+  `target/preview/`. Its `screenshots` test rewrites `docs/screenshots/`.
+
+Linux-only code can be linted from macOS. `sensors-sys` needs the libsensors headers,
+so use its bundled copy and a stub `stdio.h` that holds `#include <stddef.h>` and
+`typedef struct _IO_FILE FILE;`:
+
+```sh
+DOCS_RS=1 CC_x86_64_unknown_linux_gnu=clang \
+BINDGEN_EXTRA_CLANG_ARGS_x86_64_unknown_linux_gnu="-isystem <dir with the stub>" \
+LIBCLANG_PATH=/Library/Developer/CommandLineTools/usr/lib \
+CARGO_TARGET_DIR=<a separate directory> \
+cargo clippy --target x86_64-unknown-linux-gnu --workspace --all-targets -- -D warnings
+```
+
+- Run it once more with `--no-default-features`, which leaves out libsensors.
+- `DOCS_RS=1` works for checking only, never for linking.
+
+Packages can be built and smoke-tested in arm64 Linux containers (OrbStack) with:
+
+- `packaging/build-release.sh`
+- `packaging/deb/build.sh`
+- `packaging/appimage/build.sh`
+- `packaging/smoke-test.sh`
+
+### egui 0.37 and kittest pitfalls
+
+- **Fonts:** egui's bundled fonts have no emoji, and kittest panics on a missing glyph,
+  so UI text sticks to plain characters. The icons are painted in
+  `crates/kwinfo-app/src/icons.rs`, because egui-phosphor has no release for egui 0.37.
+- **Accessibility check:** it is on.
+  - Name icon-only buttons with `widget_info`, and text fields with `labelled_by`.
+  - `get_by_label` panics on duplicate names; use `query_all_by_label`.
+- **Menus:** they close on any click inside, so sliders, pickers and text fields go in
+  dialogs.
+- **App-level harnesses:** they need `with_max_steps(16)` and a long sampler interval
+  (60 s).
+- **Viewports:** kittest embeds them, so in tests the native graph windows fall back to
+  the in-window panel.
+- **Off-screen rows:** rows below the visible area are not laid out, so they are not in
+  the accessibility tree. Filter first, or assert on `latest_snapshot()`.
+- **Coordinates:** never click at fixed coordinates. Take positions from a node, such
+  as `get_by_label("Sensor").rect().center().y`.
+
+## History
+
+### M0: the workspace (2026-10-18, `7c47aaa`)
+
+- Crates:
+  - `kwinfo-core`: the sensor model, sampler thread, statistics, history and mock
+    backend;
+  - `kwinfo-ipc`;
+  - `kwinfo-helper`, a stub at this point;
+  - `kwinfo-app`: an eframe shell with the Sensor Status table in dark and light
+    palettes;
+  - `kwinfo-cli list`.
+- Project setup:
+  - CI: rustfmt, clippy, tests on Ubuntu 22.04 and macOS, cargo-deny;
+  - the pinned toolchain;
+  - MIT/Apache-2.0 licences;
+  - README, CHANGELOG and PLAN.md;
+  - kittest snapshot baselines.
+
+### M1: Linux backends, snapshots and replay (2026-10-18, `63fcced`, `eed6bbd`)
+
+- Backends read through a `SysRoot` (the live `/` or a captured tree), so they build and
+  are tested on macOS. They are:
+  - hwmon, cpu, intel_gpu, block, memory, network and power_supply;
+  - the libsensors overlay: the `libsensors` feature, on by default, Linux only.
+- `kwinfo-cli snapshot` copies an allow-list of /sys and /proc, with serials, WWNs and
+  MACs scrubbed. `--replay <dir>` runs the real backends on such a tree.
+- `tests/fixtures/synthetic-8700k` backs the unit tests.
+- `kwinfo-cli record` writes frames of the files that change. A replay plays them back
+  into a private copy, so usage and rates move as recorded.
+
+### Diagnostics (2026-10-18, `0603683`, `af85987`)
+
+- `kwinfo-diag` writes one log file per run, keeping 30 files and up to 50 MB. Each
+  file holds:
+  - a machine summary at the start;
+  - user actions, through `action!`;
+  - panics, with backtraces.
+- `kwinfo-cli report` bundles the logs, the summary, the configuration and the sensor
+  inventory.
+- See docs/diagnostics.md.
+
+### M2: the Sensor Status window (2026-10-18, `221183d`, `7da0980`)
+
+- `config.toml` holds:
+  - per sensor and device: hidden, label, colour, disabled;
+  - theme, units, polling interval, columns and window size.
+
+  It is written atomically, and a file that fails to parse is kept as
+  `config.toml.bad`.
+- "Disable monitoring" stops the reads in the backends.
+- The window:
+  - a tree table with sub-groups and painted icons;
+  - the Ctrl+F filter, context menus, a toolbar and settings tabs;
+  - custom colours clamped for contrast;
+  - settings saved 0.8 s after a change.
+- Settings → General → *Save diagnostic report*; a sampler health line every 60 ticks.
+
+### Housekeeping (2026-10-18 and 19, `8ca9df5`, `9528d88`, `ad3f03b`)
+
+- The repository metadata points at github.com/kywa92/KWinfo.
+- The app id, the D-Bus names and the polkit action became `io.github.kywa92.KWinfo`.
+- App-level kittest harnesses got 16 `max_steps` after a CI flake.
+
+### M3: graph windows (2026-10-19, `9e0bdd4`)
+
+- Every sensor has a live graph, opened by double-click or from its menu. It is painted
+  with egui's painter and has:
+  - the area under a line, with gaps for failed readings;
+  - spikes kept when there are more readings than pixels;
+  - a hover readout;
+  - editable bounds, Auto Fit and Reset.
+- Graphs open as native windows (deferred viewports) that reopen where they were, or as
+  cards in a panel docked on the right. *Automatic* picks the panel on Wayland.
+
+### M4: the privileged helper (2026-10-19, `2ef8fe6`)
+
+- `kwinfo-helper` reads:
+  - RAPL power;
+  - Intel MSRs: core VIDs, power-limit status and package C-states;
+  - S.M.A.R.T. data through smartctl's JSON, without waking sleeping disks;
+  - i915 engine load and RC6, through perf_event_open.
+- Transports:
+  - `stdio`, JSON lines for pkexec;
+  - `serve`, a D-Bus system service started by activation. It authorises each caller
+    through polkit and exits when idle. Clients pull readings with a `Sample` method.
+- Subcommands: `install`, `uninstall` and `probe`.
+- Tested only through:
+  - fixtures;
+  - fakes behind the `MsrDevice` and `PerfCounters` traits;
+  - a peer-to-peer D-Bus connection;
+  - a stdio end-to-end test.
+
+  See docs/helper.md.
+
+### M5: logging, alerts and tray values (2026-10-20, `fc4404c`)
+
+- CSV logging runs on the sampler thread.
+- Alerts have upper and lower limits with 2 % hysteresis, and send desktop
+  notifications on Linux.
+- Tray values are StatusNotifierItems, through ksni.
+
+### M6: packages and releases (2026-10-20, `1267c54`)
+
+- Desktop integration: a desktop entry, an icon, AppStream metadata with screenshots, and
+  man pages from `cargo xtask man`.
+- Packages:
+  - the .deb, built with cargo-deb. It puts the helper in `/usr/libexec/kwinfo`, with
+    its unit, D-Bus, polkit and msr files;
+  - the AppImage: linuxdeploy pinned by checksum, with zsync updates;
+  - a kwinfo-cli tarball, SHA256SUMS, and release notes taken from CHANGELOG.md.
+
+  Each package is smoke-tested in a fresh container.
+- `release.yml` drafts a release on a `v*` tag, after checking the tag against
+  Cargo.toml, CHANGELOG.md and the metadata.
+- docs/install.md covers the packages and kernel modules.
+
+### M7: services and laptop temperatures (2026-12-05 to 2026-12-07, `b61f008`)
+
+The request was temperature monitoring and per-service CPU, system memory and video
+memory, on the X1 Carbon and the Debian server. Per-service GPU load was added at the
+owner's choice. The design is in PLAN.md sections 3.8, 4.5 and 6.4.
+
+What was built, by place:
+
+| Where | What |
+|---|---|
+| `kwinfo-core/src/backends/thermal.rs` | New `thermal` backend: a "Thermal Zones" group of the zones no hwmon chip shows (more below) |
+| `backends/hwmon.rs` | Drops ThinkPad EC temperatures that fail to read (ENXIO) or read 0 °C. The EC lists 8 or 16 whatever the model wires up |
+| `backends/dmi.rs` | Names Lenovo machines by `product_version` (the model), not by the machine type in `board_name`. The EC group becomes "Lenovo ThinkPad X1 Carbon Gen 11 (ThinkPad EC)" |
+| `snapshot.rs` | `kwinfo-cli snapshot` also captures `/sys/class/thermal` |
+| `backend.rs`, `sampler.rs` | `Backend::retired()` lets a backend drop devices, and the sampler removes them with their statistics and history. `Sampler::tick_now()` runs the next tick at once |
+| `model.rs`, `config.rs` | `Category::Service`, which sorts last. `[services] pinned = [...]` stores pins by service key |
+| `services.rs` and `services/` | The services reader, one module per job (more below) |
+| Pinned service | Device `svc:<key>` with channels `cpu`, `memory`, `gpu` and `gpu_memory` (CPU Usage, Memory Used, GPU Load, GPU Memory Used). Keys look like `system:jellyfin.service`, `user:<uid>:<unit>` and `app:<uid>:<app id>` |
+| GPU Memory Used | Channel `clients.memory` (`GPU_MEMORY_KEY`) on `drm:<pdev>`: the resident memory of every client, summed |
+| `kwinfo-ipc`, `kwinfo-helper` | The new `DrmClients` request (more below) |
+| `kwinfo-app/src/services.rs`, `app.rs` | The Services view (more below) |
+| `graphs.rs`, `menu.rs`, `table.rs` | A service's graph can open before its pinned group exists. Unpinning closes the service's graphs. A service group's menu has *Remove from sensors* |
+| `kwinfo-cli` | `kwinfo-cli services [--mock \| --replay DIR] [--sort cpu\|memory\|gpu\|gpu-memory\|name\|type] [--keys]`, through the helper service on Linux when it runs. `kwinfo-cli list` shows GPU Memory Used |
+| Tests | The fixture `tests/fixtures/synthetic-x1carbon` (see tests/fixtures/README.md) and `kwinfo-core/tests/synthetic_x1carbon.rs`. Interaction tests for pinning, removal, graphs, the filter, the first poll and sorting. The snapshots `services_table_*` and `services_menu_*`. CLI tests. The previews `app_services_*` and `app_x1carbon_*` |
+| Docs | The README's "Services" section with `docs/screenshots/services-dark.png`, CHANGELOG, PLAN.md, docs/helper.md, tests/fixtures/README.md, the man pages, and the AppStream metadata (a screenshot and the release notes) |
+
+The `thermal` backend:
+
+- **Zones it skips:**
+  - zone types that register a hwmon device: `acpitz`, `pch_*` and `iwlwifi_*`;
+  - `x86_pkg_temp`, because coretemp already shows the package;
+  - `INT3400 Thermal`;
+  - zones that fail to read.
+- **Labels:** DPTF participants get names such as `Skin (TSKN)`, `CPU (TCPU)` and
+  `Platform Sensor 1 (SEN1)`. A repeated name gets `#2`.
+- **Trip points:** `critical` sets the critical level and `hot` the warning level.
+  `passive` is a throttling target, so it sets no limit.
+
+The services modules:
+
+- `units.rs` walks the cgroup v2 tree. It takes every `.service` and `.scope`, and looks
+  inside `user@UID.service` and no other unit. Apps, named
+  `app[-<launcher>]-<id>-<random>.scope`, merge into one row per app and user.
+- `names.rs` takes:
+  - app names from `.desktop` files: system, snap and Flatpak;
+  - user names from `/etc/passwd`;
+  - unit names with escapes such as `\x2d` undone.
+- `gpu_clients.rs`:
+  - finds `/proc/<pid>/fd` links to `/dev/dri/*`;
+  - parses fdinfo: i915's `drm-engine-*` in ns, xe's `drm-cycles-*` over
+    `drm-total-cycles-*`, and `drm-resident-*`;
+  - counts one client per (`drm-pdev`, `drm-client-id`).
+- `live.rs` computes:
+  - CPU from the change in `cpu.stat`'s `usage_usec`, as a share of all CPUs;
+  - memory from `memory.current`;
+  - GPU load and memory per unit;
+  - the `GpuScope`.
+- `mock.rs` provides the services for `--mock` and for macOS.
+- `backend.rs` is the sampler backend, with `ServicesHandle` (`set_pinned`,
+  `set_view_open`, `table`).
+
+The helper's `DrmClients` request:
+
+- The helper scans /proc as root. Per client it answers with the cgroup, the GPU, the
+  engine counters and the resident memory; no process ids, names or command lines.
+- `HelperHandle::gpu_clients()` is the app's `GpuClientSource`.
+- `probe` prints how many GPU clients it found.
+- The unit's `CapabilityBoundingSet` gains `CAP_SYS_PTRACE`, while `ptrace()` itself stays
+  outside the syscall filter.
+
+The Services view, built with `TableBuilder`:
+
+- Columns: Service, Type, CPU, Memory, GPU and GPU Memory. A click on a header sorts by
+  that column; a second click reverses it.
+- A summary line gives the totals and the GPU scope.
+- The context menu has *Add to sensors* or *Remove from sensors*, a graph for each
+  figure (which pins the service first), and *Copy unit name*. A double-click opens the
+  CPU graph.
+- The `MainView` switch (Sensors | Services) sits in a top panel.
+- `sync_pinned` and `sync_services_view` tell the reader which units to read, then call
+  `tick_now`.
+
+Decisions and things learned:
+
+- **GPU load:** the GPU column shows the busiest engine class, as Windows Task Manager
+  does; the tooltip lists every engine.
+- **Shared buffers:** buffers that two programs share (a window's buffers that the
+  compositor also holds) count for each holder, per service and in GPU Memory Used. The
+  kernel keeps no total for an integrated GPU.
+- **Cost:**
+  - cgroup files are read only while the view is open or a service is pinned, and only
+    for the units needed;
+  - the tree is walked every 5 s;
+  - GPU clients are read every tick when every process's can be read (helper, root or a
+    captured tree), for GPU Memory Used; otherwise only while needed;
+  - new processes are looked at every tick, and all of them every 30 s.
+- **`GpuScope`** has three values:
+  - `All`: every process was read;
+  - `OwnProcesses`: some were denied, because the helper is not running;
+  - `Unavailable`: there is no GPU, or the tree has no processes.
+
+  A bug fixed in M7: replaying a `kwinfo-cli snapshot` capture, which has no processes,
+  showed 0 B of GPU memory. `ScanResult::processes == 0` now means `Unavailable`.
+- **Kernel support:** i915 reports engine time since Linux 5.19 and memory since 6.8.
+  Ubuntu 24.04 ships 6.8 and Debian 13 ships 6.12. Sources:
+  - [Phoronix: Intel FDINFO memory stats in Linux 6.8](https://www.phoronix.com/news/Intel-FDINFO-Mem-Linux-6.8)
+  - [drm-intel-gt-next pull, December 2023](https://lists.freedesktop.org/archives/dim-tools/2023-December/002526.html)
+  - [fdinfo memory stats, v8](https://lists.freedesktop.org/archives/intel-gfx/2023-September/336114.html)
+- **Fixture counters:** they don't move, so a replay shows 0 % CPU and GPU load. Tests
+  that need load copy the fixture and change `cpu.stat` and the fdinfo between readings.
+- **cargo-deny:** RUSTSEC-2026-0592 against `url` was fixed by moving to url 2.5.9 with
+  form_urlencoded 1.2.3. Yanked versions moved: async-executor 1.14.0 → 1.14.1 and
+  pin-project-lite 0.2.17 → 0.2.19.
+- **kittest:** the new top panel moved the table header, so tests now take positions
+  from nodes. A pinned service group sorts last and is off screen in tests.
+
+Checked on macOS on 2026-12-07:
+
+- fmt, clippy `--locked -D warnings` and `cargo xtask man --check` are clean.
+- `cargo test --workspace --locked` passes all 279 tests:
+
+  | Crate | Tests |
+  |---|---|
+  | core | 148 unit, 3 on the 8700K fixture, 1 on the X1 Carbon fixture |
+  | app | 42 unit, 30 interaction |
+  | helper | 30 unit, 3 end-to-end |
+  | ipc | 10 |
+  | diag | 6 |
+  | cli | 1 unit, 5 integration |
+
+- Ignored picture tests: snapshots 10/10 and graph snapshots 4/4. The 14 previews were
+  rendered during M7.
+- Also during M7: clippy for the Linux target with and without default features,
+  cargo-deny, and xmllint on the metainfo.
+
+Not verified, because it needs the machines:
+
+- the cgroup v2 tree on Ubuntu 24.04 and Debian 13: real unit names, snaps, Flatpaks,
+  containers and login sessions;
+- real i915 fdinfo keys and values on 6.8 and 6.12, and GPU Memory Used compared with
+  `intel_gpu_top`;
+- the helper's `DrmClients` inside the systemd sandbox with `CAP_SYS_PTRACE`, through
+  D-Bus and polkit, and through pkexec for the AppImage;
+- the ThinkPad EC sensors and thermal zone names on the real X1 Carbon, which differ
+  between generations;
+- the cost of reading services on a server with many units and processes;
+- the window on Ubuntu's GNOME (Wayland) and on the server's desktop.
+
+## Next steps
+
+1. On the X1 Carbon and on the server, install a .deb from a Release workflow run, or
+   build one. Then run:
+   - `kwinfo-cli services --sort memory`;
+   - the helper's probe: `sudo /usr/libexec/kwinfo/kwinfo-helper probe` from the
+     package, or `sudo ./target/release/kwinfo-helper probe` from a build;
+   - `kwinfo-cli helper`;
+   - `kwinfo-cli report`.
+
+   A `sudo kwinfo-cli snapshot --out <dir>` from each machine would give real fixtures,
+   though captures hold no processes or cgroups.
+2. Test on the i7-8700K and fix what it shows. Then ask about tagging `v0.1.0`.

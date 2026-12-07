@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>KWinfo work log</title>
+<style>
+  :root {
+    --bg: #f7f8fa;
+    --fg: #1c1f24;
+    --muted: #5a616c;
+    --line: #dde1e7;
+    --card: #ffffff;
+    --accent: #2563c9;
+    --warn-bg: #fff6e5;
+    --warn-fg: #8a4b00;
+    --code-bg: #eef1f5;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #15171b;
+      --fg: #e6e8eb;
+      --muted: #9aa2ad;
+      --line: #2b3038;
+      --card: #1c1f25;
+      --accent: #7aa7ff;
+      --warn-bg: #2e2412;
+      --warn-fg: #f2b563;
+      --code-bg: #252a32;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Ubuntu, Cantarell, sans-serif;
+  }
+  main { max-width: 48rem; margin: 0 auto; padding: 2.75rem 1.25rem 4rem; }
+  .eyebrow {
+    margin: 0;
+    color: var(--accent);
+    font-weight: 600;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    font-size: .8rem;
+  }
+  h1 { font-size: 2.1rem; line-height: 1.2; margin: .2rem 0 .5rem; }
+  .lede { color: var(--muted); margin: 0 0 1.75rem; font-size: 1.05rem; }
+  h2 {
+    font-size: 1.4rem;
+    margin: 2.75rem 0 .75rem;
+    padding-bottom: .35rem;
+    border-bottom: 1px solid var(--line);
+  }
+  h3 { font-size: 1.08rem; margin: 1.6rem 0 .4rem; }
+  p, ul, ol { margin: .5rem 0 .9rem; }
+  li { margin: .25rem 0; }
+  li > ul { margin: .3rem 0 .4rem; }
+  a { color: var(--accent); }
+  code {
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+    font-size: .88em;
+    background: var(--code-bg);
+    padding: .08em .35em;
+    border-radius: 4px;
+  }
+  pre {
+    background: var(--code-bg);
+    padding: .8rem 1rem;
+    border-radius: 8px;
+    overflow-x: auto;
+    line-height: 1.5;
+  }
+  pre code { background: none; padding: 0; font-size: .9em; }
+  .meta { color: var(--muted); font-size: .9rem; margin-top: -.2rem; }
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(10.5rem, 1fr));
+    gap: .75rem;
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: .85rem 1rem;
+  }
+  .card .label {
+    display: block;
+    color: var(--muted);
+    font-size: .75rem;
+    font-weight: 600;
+    letter-spacing: .05em;
+    text-transform: uppercase;
+  }
+  .card strong { display: block; font-size: 1.05rem; margin: .15rem 0 .2rem; }
+  .card span:last-child { color: var(--muted); font-size: .9rem; }
+  .card.warn { background: var(--warn-bg); border-color: transparent; }
+  .card.warn .label, .card.warn strong { color: var(--warn-fg); }
+  .timeline { list-style: none; padding: 0; margin: 1rem 0; border-left: 2px solid var(--line); }
+  .timeline li { position: relative; margin: 0; padding: 0 0 1.3rem 1.35rem; }
+  .timeline li::before {
+    content: "";
+    position: absolute;
+    left: -7px;
+    top: .5rem;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--accent);
+    border: 2px solid var(--bg);
+  }
+  .timeline h3 { margin: 0; }
+  .timeline p { margin: .3rem 0 0; }
+  .timeline .meta { margin: .1rem 0 0; }
+  footer {
+    margin-top: 3rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--line);
+    color: var(--muted);
+    font-size: .9rem;
+  }
+</style>
+</head>
+<body>
+<main>
+
+<header>
+  <p class="eyebrow">KWinfo</p>
+  <h1>Work log</h1>
+  <p class="lede">What has been built so far, how it was checked, and what still needs a real
+  machine. Updated 7 December 2026, after milestone M7.</p>
+</header>
+
+<section class="cards" aria-label="At a glance">
+  <div class="card">
+    <span class="label">Built</span>
+    <strong>Milestones M0 to M7</strong>
+    <span>From the first window to per-service usage</span>
+  </div>
+  <div class="card">
+    <span class="label">Next</span>
+    <strong>Try M7 on the laptop and the server</strong>
+    <span>ThinkPad X1 Carbon on Ubuntu 24.04, server on Debian 13</span>
+  </div>
+  <div class="card warn">
+    <span class="label">Real hardware</span>
+    <strong>Not tried yet</strong>
+    <span>So far, everything is tested against made-up machine files on a Mac</span>
+  </div>
+  <div class="card">
+    <span class="label">Release</span>
+    <strong>v0.1.0 waits</strong>
+    <span>for the test on the i7-8700K</span>
+  </div>
+</section>
+
+<h2>Latest: services and laptop temperatures (M7)</h2>
+<p class="meta">5 to 7 December 2026 &middot; b61f008, on the branch <code>claude/m7-services</code></p>
+<p>The goal for M7: temperature monitoring, plus processor, memory and video memory use for
+each service, on two machines. One is a ThinkPad X1 Carbon (Gen 11 or older) on Ubuntu
+24.04. The other is a Debian 13 server with its own desktop. Both use Intel integrated
+graphics. GPU load for each service was added on request.</p>
+
+<h3>What you get</h3>
+<ul>
+  <li><strong>A Services view.</strong> A <em>Sensors | Services</em> switch sits at the top
+    of the window. It lists every system service, user service, desktop app, login session
+    and container. All of one app's windows share one row. Each row has:
+    <ul>
+      <li><strong>CPU:</strong> its share of all processors;</li>
+      <li><strong>Memory:</strong> what <code>systemctl status</code> shows;</li>
+      <li><strong>GPU:</strong> the load of the graphics engine it uses most (hover to see
+        every engine);</li>
+      <li><strong>GPU Memory:</strong> the video memory it holds.</li>
+    </ul>
+    Click a column header to sort by it; Ctrl+F filters the list.</li>
+  <li><strong>Services in the sensor table.</strong> Right-click a service and choose
+    <em>Add to sensors</em>. It then gets graphs, CSV logging, alerts and tray values like
+    any sensor, and KWinfo remembers it.</li>
+  <li><strong>GPU Memory Used</strong> for each graphics card in the sensor table.</li>
+  <li><strong>Laptop temperatures.</strong>
+    <ul>
+      <li>The skin, CPU and platform sensors that only the laptop's firmware reports.</li>
+      <li>No second copy of the CPU package temperature.</li>
+      <li>The ThinkPad's embedded controller group is named after the model. It no longer
+        lists sensors that model doesn't have.</li>
+    </ul></li>
+  <li><strong>Other users' GPU use</strong> comes through the privileged helper. Without
+    it, the GPU columns cover only your own programs, and the view says so.</li>
+  <li><strong><code>kwinfo-cli services</code></strong> prints the same table in a
+    terminal, which is handy over SSH on the server.</li>
+</ul>
+
+<h3>Try it</h3>
+<p>On the Mac, with the made-up X1 Carbon:</p>
+<pre><code>cargo run -p kwinfo-app -- --replay tests/fixtures/synthetic-x1carbon</code></pre>
+<p>On the laptop or the server, after installing the .deb:</p>
+<pre><code>kwinfo-cli services --sort memory
+sudo /usr/libexec/kwinfo/kwinfo-helper probe
+kwinfo-cli report</code></pre>
+
+<h3>How it was checked</h3>
+<ul>
+  <li>All 279 automatic tests pass, as do the format, lint and manual page checks. GitHub
+    runs the same checks on every push.</li>
+  <li>Pictures of the Services view (the table and its menu, dark and light) match their
+    reference images. The README screenshots were redrawn to show the new switch.</li>
+  <li>A made-up X1 Carbon runs through the real code: its sensor files, its services, and
+    ten programs that use the GPU.</li>
+</ul>
+
+<h3>Still needs the real machines</h3>
+<ul>
+  <li>The real list of services on Ubuntu 24.04 and Debian 13, including snaps, Flatpaks
+    and containers.</li>
+  <li>Real Intel GPU numbers, compared with <code>intel_gpu_top</code>.</li>
+  <li>The helper reading other users' GPU use inside its locked-down system service.</li>
+  <li>The laptop's real sensor names, which differ between X1 Carbon generations.</li>
+  <li>How much processor time KWinfo itself takes on a server with many services.</li>
+  <li>The window on Ubuntu's GNOME desktop and on the server's desktop.</li>
+</ul>
+
+<h3>Good to know</h3>
+<ul>
+  <li>Some video memory is shared by two programs, such as a window's images that the
+    desktop also holds. It counts for both. The kernel keeps no total for integrated
+    graphics, so GPU Memory Used adds up what each program holds.</li>
+  <li>Services are read only while the Services view is open or a service is in the
+    sensor table.</li>
+  <li>Intel's graphics driver reports video memory per program from Linux 6.8. Ubuntu 24.04
+    has 6.8 and Debian 13 has 6.12
+    (<a href="https://www.phoronix.com/news/Intel-FDINFO-Mem-Linux-6.8">Phoronix</a>).</li>
+  <li>Three dependency updates came along: a fix for a security advisory against the
+    <code>url</code> library, and replacements for two library versions that their
+    authors withdrew.</li>
+</ul>
+
+<h2>Earlier milestones</h2>
+<ol class="timeline">
+  <li>
+    <h3>M6 &middot; Packages and releases</h3>
+    <p class="meta">20 October 2026 &middot; 1267c54</p>
+    <p>A Debian package and an AppImage, with a desktop entry, an icon, app-store
+    metadata and manual pages. Pushing a version tag drafts a GitHub release with the
+    packages and checksums. Each package is tested by installing and starting it in a
+    fresh Linux container.</p>
+  </li>
+  <li>
+    <h3>M5 &middot; Logging, alerts and the tray</h3>
+    <p class="meta">20 October 2026 &middot; fc4404c</p>
+    <p>Any sensor can be:</p>
+    <ul>
+      <li>logged to CSV files;</li>
+      <li>watched with upper and lower limits that send a desktop notification;</li>
+      <li>shown as a live value in the system tray.</li>
+    </ul>
+  </li>
+  <li>
+    <h3>M4 &middot; The privileged helper</h3>
+    <p class="meta">19 October 2026 &middot; 2ef8fe6</p>
+    <p>A small separate program reads what only the administrator may:</p>
+    <ul>
+      <li>CPU and GPU power;</li>
+      <li>core voltages;</li>
+      <li>deep sleep states;</li>
+      <li>drive health (S.M.A.R.T.);</li>
+      <li>GPU load.</li>
+    </ul>
+    <p>It runs as a locked-down system service that asks polkit before it answers, or
+    once through pkexec. KWinfo itself never runs as root.</p>
+  </li>
+  <li>
+    <h3>M3 &middot; Graphs</h3>
+    <p class="meta">19 October 2026 &middot; 9e0bdd4</p>
+    <p>Any sensor opens a live graph, in its own window or docked beside the table. It has
+    adjustable bounds and shows the reading under the pointer.</p>
+  </li>
+  <li>
+    <h3>Housekeeping</h3>
+    <p class="meta">18 and 19 October 2026 &middot; 8ca9df5, 9528d88, ad3f03b</p>
+    <p>The app id and the repository links moved to <code>io.github.kywa92.KWinfo</code>,
+    and a test that failed now and then on GitHub's machines was made reliable.</p>
+  </li>
+  <li>
+    <h3>M2 &middot; The Sensor Status window</h3>
+    <p class="meta">18 October 2026 &middot; 221183d, 7da0980</p>
+    <p>The main window's table, with:</p>
+    <ul>
+      <li>groups, icons and a filter;</li>
+      <li>menus to rename, hide, recolour or stop reading a sensor;</li>
+      <li>settings that are remembered between runs;</li>
+      <li>a button that saves a diagnostic report.</li>
+    </ul>
+  </li>
+  <li>
+    <h3>Diagnostics</h3>
+    <p class="meta">18 October 2026 &middot; 0603683, af85987</p>
+    <p>Every run writes a log file. <code>kwinfo-cli report</code> bundles the logs and the
+    machine's details into one file for bug reports.</p>
+  </li>
+  <li>
+    <h3>M1 &middot; Reading the hardware</h3>
+    <p class="meta">18 October 2026 &middot; 63fcced, eed6bbd</p>
+    <p>KWinfo reads Linux's <code>/sys</code> and <code>/proc</code> for:</p>
+    <ul>
+      <li>temperatures, fans and voltages;</li>
+      <li>clocks and usage;</li>
+      <li>drives, network, memory and the battery.</li>
+    </ul>
+    <p>A machine's files can be captured, with serial numbers removed, or recorded over
+    time. Either can be replayed on another computer, which is how KWinfo is tested on
+    the Mac.</p>
+  </li>
+  <li>
+    <h3>M0 &middot; The start</h3>
+    <p class="meta">18 October 2026 &middot; 7c47aaa</p>
+    <p>The project layout, automatic checks on every push, and a first window in dark
+    and light themes showing made-up sensors.</p>
+  </li>
+</ol>
+
+<h2>What's next</h2>
+<ol>
+  <li>Install KWinfo on the X1 Carbon and the Debian server, run the commands under
+    <em>Try it</em>, and keep the <code>kwinfo-cli report</code> file from each.</li>
+  <li>Test on the i7-8700K, fix what that turns up, then tag v0.1.0.</li>
+</ol>
+<p>Open question: is the Debian server the i7-8700K machine?</p>
+
+<footer>
+  Notes for coding agents, with file names, conventions and test counts:
+  <a href="worklog.md">worklog.md</a>.
+  The design: <a href="../PLAN.md">PLAN.md</a>.
+  Changes users see: <a href="../CHANGELOG.md">CHANGELOG.md</a>.
+</footer>
+
+</main>
+</body>
+</html>

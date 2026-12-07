@@ -310,7 +310,7 @@ replayed 8700K and X1 Carbon fixtures. Its `screenshots` test also writes the pi
 | `crates/kwinfo-diag` | per-run log files and `kwinfo-cli report` bundles |
 | `crates/xtask` | `cargo xtask man`: the man pages from the command lines |
 | `packaging/` | the helper's systemd unit, D-Bus and polkit files, the desktop entry, icon and AppStream metadata, and the scripts that build the `.deb`, the AppImage and the `kwinfo-cli` tarball |
-| `docs/` | the installation guide, helper and diagnostics guides, man pages and screenshots |
+| `docs/` | the installation guide, helper and diagnostics guides, man pages, screenshots and the work log |
 | `tests/fixtures/` | sysfs/procfs trees used by tests and `--replay` |
 
 ## License
