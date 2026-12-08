@@ -130,21 +130,14 @@
   <p class="eyebrow">KWinfo</p>
   <h1>Work log</h1>
   <p class="lede">What has been built so far, how it was checked, and what still needs a real
-  machine. Updated 8 December 2026: milestone M8 is built, checked and committed, but not
-  pushed yet.</p>
+  machine. Updated 8 December 2026, after milestone M8 reached <code>main</code>.</p>
 </header>
 
 <section class="cards" aria-label="At a glance">
   <div class="card">
     <span class="label">Built</span>
     <strong>Milestones M0 to M8</strong>
-    <span>From the first window to video work; M8 is not pushed yet</span>
-  </div>
-  <div class="card warn">
-    <span class="label">GitHub checks</span>
-    <strong>One check fails on main</strong>
-    <span>Two security advisories against a library; the update is committed and waits
-    for approval to push</span>
+    <span>From the first window to video work</span>
   </div>
   <div class="card">
     <span class="label">Next</span>
@@ -164,7 +157,7 @@
 </section>
 
 <h2>Latest: video work (M8)</h2>
-<p class="meta">7 and 8 December 2026 &middot; committed on <code>claude/m8-video</code>, not pushed yet</p>
+<p class="meta">7 and 8 December 2026 &middot; 6ef6358, on <code>main</code> since 8 December</p>
 <p>The goal for M8: detailed logging, graphs and statistics for every video engine at
 work. That covers video work done in software on the processor, AMD's Radeon integrated
 graphics (the Radeon 780M is the model), and Intel's integrated graphics with Quick Sync,
@@ -264,7 +257,7 @@ plus which apps use which video method and engine, and how much.</p>
 </ul>
 
 <h2>A library update after M7</h2>
-<p class="meta">8 December 2026 &middot; c7fb96c, committed on its own, not pushed yet</p>
+<p class="meta">8 December 2026 &middot; c7fb96c, on <code>main</code> since 8 December</p>
 <p>After M7 reached <code>main</code>, one of GitHub's checks failed: two security
 advisories were published against <code>serde_json</code>, the library KWinfo uses to
 read and write JSON. One lets specially crafted input overflow a program's stack; the
@@ -438,8 +431,8 @@ kwinfo-cli report</code></pre>
 
 <h2>What's next</h2>
 <ol>
-  <li>Push the <code>serde_json</code> update to <code>main</code>, so GitHub's checks pass
-    again, and then M8. Each push waits for approval.</li>
+  <li>Check that GitHub's checks pass on <code>main</code> after the push of 8 December.
+    The run before it failed only on the library advisories.</li>
   <li>Install KWinfo on the X1 Carbon and the Debian server, run the commands under
     <em>Try it</em> for M7 and M8, and keep the <code>kwinfo-cli report</code> file from
     each.</li>

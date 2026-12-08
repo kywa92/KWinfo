@@ -6,22 +6,21 @@ should read [worklog.html](worklog.html), which tells the same story in plainer 
 [PLAN.md](../PLAN.md) is the design and [CHANGELOG.md](../CHANGELOG.md) is what users
 see. Add every piece of work to both log files.
 
-Last updated 2026-12-08, with M8 committed on `claude/m8-video`.
+Last updated 2026-12-08, after pushing M8 to `main`.
 
 ## Where things stand
 
-- Milestones M0–M7 are done; PLAN.md's milestone table lists them. All of them are on
+- Milestones M0–M8 are done; PLAN.md's milestone table lists them. All of them are on
   `main` and pushed. CI passed on M6 (`1267c54`). M7 (`b61f008`) and this log
   (`9c7b68d`, `229971c`) were committed on the branch `claude/m7-services` and reached
   `main` by a fast-forward push on 2026-12-07.
 - CI on `main` then failed in one job, cargo-deny: two new advisories against
   serde_json 1.0.154 (RUSTSEC-2026-0649 and RUSTSEC-2026-0650). The fix (`c7fb96c`)
-  moves `Cargo.lock` to 1.0.157 and changes nothing else. It is the first commit on the
-  branch `claude/m8-video`, so it can go to `main` alone.
-- M8, video work, is committed on `claude/m8-video`, on top of that fix. M8 adds AMD's
-  RDNA mobile integrated graphics, modelled on the Radeon 780M, as a target that only a
-  fixture has exercised so far.
-- Nothing on `claude/m8-video` is pushed yet: each push needs the owner's approval.
+  moves `Cargo.lock` to 1.0.157 and changes nothing else.
+- M8, video work (`6ef6358`), was committed on the branch `claude/m8-video` on top of
+  that fix. Both reached `main` by a fast-forward push on 2026-12-08, with this log's
+  update. M8 adds AMD's RDNA mobile integrated graphics, modelled on the Radeon 780M, as
+  a target that only a fixture has exercised so far.
 - `v0.1.0` is not tagged. It waits for the owner's test of the release packages on the
   first target machine, an Intel Core i7-8700K with UHD 630 graphics, and for the fixes
   that test brings. Pushing a `v*` tag drafts the GitHub release: ask before doing it.
@@ -422,15 +421,16 @@ affect serde_json 1.0.154.
 
 1.0.157 fixes both. `cargo update -p serde_json` moved `Cargo.lock` to it and changed
 nothing else. On 2026-12-08 the owner approved committing, and the fix went in on its
-own, as the first commit on `claude/m8-video`, so it can reach `main` ahead of other
+own, as the first commit on `claude/m8-video`, so it could reach `main` ahead of other
 work. Checked in a clean checkout of `229971c` with only the new `Cargo.lock`:
 `cargo deny check` (advisories, bans, licenses and sources), clippy with `-D warnings`
-and `cargo test --workspace --locked` (279 tests) pass.
+and `cargo test --workspace --locked` (279 tests) pass. The owner then asked to push it
+and M8 together, and both reached `main` the same day.
 
 M8's `kwinfo-cli` change also touches `Cargo.lock`: it adds `serde_json` to
 kwinfo-cli's dependencies.
 
-### M8: video work (2026-12-07 and 08, on `claude/m8-video`)
+### M8: video work (2026-12-07 and 08, `6ef6358`)
 
 The request: "Add detailed logging, graphs and statistics for all video engines and
 hardware that's operating. This should include software video workers like software
@@ -588,8 +588,8 @@ Not verified, because it needs the machines:
 
 ## Next steps
 
-1. Push: the serde_json fix (`c7fb96c`) can go to `main` alone, so CI passes again, and
-   M8 follows on `claude/m8-video`. Ask first: every push needs the owner's approval.
+1. Check that CI passes on `main` after the push of 2026-12-08
+   (`gh run list --branch main`). The run before it failed only in cargo-deny.
 2. On the X1 Carbon and on the server, install a .deb from a Release workflow run, or
    build one. Then run:
    - `kwinfo-cli services --sort memory`;
