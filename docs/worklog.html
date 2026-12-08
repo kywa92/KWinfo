@@ -130,7 +130,7 @@
   <p class="eyebrow">KWinfo</p>
   <h1>Work log</h1>
   <p class="lede">What has been built so far, how it was checked, and what still needs a real
-  machine. Updated 7 December 2026, after milestone M7.</p>
+  machine. Updated 8 December 2026, with a library update after milestone M7.</p>
 </header>
 
 <section class="cards" aria-label="At a glance">
@@ -138,6 +138,12 @@
     <span class="label">Built</span>
     <strong>Milestones M0 to M7</strong>
     <span>From the first window to per-service usage</span>
+  </div>
+  <div class="card warn">
+    <span class="label">GitHub checks</span>
+    <strong>One check fails on main</strong>
+    <span>Two security advisories against a library; the update is committed and waits
+    for approval to push</span>
   </div>
   <div class="card">
     <span class="label">Next</span>
@@ -156,7 +162,15 @@
   </div>
 </section>
 
-<h2>Latest: services and laptop temperatures (M7)</h2>
+<h2>Latest: a library update</h2>
+<p class="meta">8 December 2026 &middot; committed on its own, not pushed yet</p>
+<p>After M7 reached <code>main</code>, one of GitHub's checks failed: two security
+advisories were published against <code>serde_json</code>, the library KWinfo uses to
+read and write JSON. One lets specially crafted input overflow a program's stack; the
+other lets a raw piece of JSON carry more than one value. Version 1.0.157 fixes both.
+The update changes nothing else, and the checks and tests pass with it.</p>
+
+<h2>Services and laptop temperatures (M7)</h2>
 <p class="meta">5 to 7 December 2026 &middot; b61f008, on <code>main</code> since 7 December</p>
 <p>The goal for M7: temperature monitoring, plus processor, memory and video memory use for
 each service, on two machines. One is a ThinkPad X1 Carbon (Gen 11 or older) on Ubuntu
@@ -323,6 +337,8 @@ kwinfo-cli report</code></pre>
 
 <h2>What's next</h2>
 <ol>
+  <li>Push the <code>serde_json</code> update to <code>main</code>, so GitHub's checks pass
+    again. It waits for approval.</li>
   <li>Install KWinfo on the X1 Carbon and the Debian server, run the commands under
     <em>Try it</em>, and keep the <code>kwinfo-cli report</code> file from each.</li>
   <li>Test on the i7-8700K, fix what that turns up, then tag v0.1.0.</li>

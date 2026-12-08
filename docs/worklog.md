@@ -6,14 +6,19 @@ should read [worklog.html](worklog.html), which tells the same story in plainer 
 [PLAN.md](../PLAN.md) is the design and [CHANGELOG.md](../CHANGELOG.md) is what users
 see. Add every piece of work to both log files.
 
-Last updated 2026-12-07, after M7.
+Last updated 2026-12-08, after the serde_json fix.
 
 ## Where things stand
 
 - Milestones M0–M7 are done; PLAN.md's milestone table lists them. All of them are on
   `main` and pushed. CI passed on M6 (`1267c54`). M7 (`b61f008`) and this log
-  (`9c7b68d`) were committed on the branch `claude/m7-services` and reached `main` by a
-  fast-forward push on 2026-12-07.
+  (`9c7b68d`, `229971c`) were committed on the branch `claude/m7-services` and reached
+  `main` by a fast-forward push on 2026-12-07.
+- CI on `main` then failed in one job, cargo-deny: two new advisories against
+  serde_json 1.0.154 (RUSTSEC-2026-0649 and RUSTSEC-2026-0650). The commit "fix:
+  serde_json 1.0.157 for two security advisories" moves `Cargo.lock` to 1.0.157 and
+  changes nothing else. It is the first commit on the branch `claude/m8-video` and is not
+  pushed yet: each push needs the owner's approval.
 - `v0.1.0` is not tagged. It waits for the owner's test of the release packages on the
   first target machine, an Intel Core i7-8700K with UHD 630 graphics, and for the fixes
   that test brings. Pushing a `v*` tag drafts the GitHub release: ask before doing it.
@@ -390,9 +395,29 @@ Not verified, because it needs the machines:
 - the cost of reading services on a server with many units and processes;
 - the window on Ubuntu's GNOME (Wayland) and on the server's desktop.
 
+### Pushing M7, and a cargo-deny failure (2026-12-07 and 08)
+
+The owner asked to push to `main`. `1267c54..229971c` went up as a fast-forward. CI then
+failed only in cargo-deny: two advisories published on 2026-12-06, after M7 was checked,
+affect serde_json 1.0.154.
+
+- RUSTSEC-2026-0649: a `RawValue` deserialized from an untrusted `Map` can hold more
+  than one JSON value.
+- RUSTSEC-2026-0650: crafted input can get past the parser's nesting limit of 128 and
+  overflow the stack.
+
+1.0.157 fixes both. `cargo update -p serde_json` moved `Cargo.lock` to it and changed
+nothing else. On 2026-12-08 the owner approved committing, and the fix went in on its
+own, as the first commit on `claude/m8-video`, so it can reach `main` ahead of other
+work. Checked in a clean checkout of `229971c` with only the new `Cargo.lock`:
+`cargo deny check` (advisories, bans, licenses and sources), clippy with `-D warnings`
+and `cargo test --workspace --locked` (279 tests) pass.
+
 ## Next steps
 
-1. On the X1 Carbon and on the server, install a .deb from a Release workflow run, or
+1. Push the serde_json fix to `main`, so CI passes again. Ask first: every push needs the
+   owner's approval.
+2. On the X1 Carbon and on the server, install a .deb from a Release workflow run, or
    build one. Then run:
    - `kwinfo-cli services --sort memory`;
    - the helper's probe: `sudo /usr/libexec/kwinfo/kwinfo-helper probe` from the
@@ -402,4 +427,4 @@ Not verified, because it needs the machines:
 
    A `sudo kwinfo-cli snapshot --out <dir>` from each machine would give real fixtures,
    though captures hold no processes or cgroups.
-2. Test on the i7-8700K and fix what it shows. Then ask about tagging `v0.1.0`.
+3. Test on the i7-8700K and fix what it shows. Then ask about tagging `v0.1.0`.
