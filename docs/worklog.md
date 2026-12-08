@@ -10,9 +10,10 @@ Last updated 2026-12-07, after M7.
 
 ## Where things stand
 
-- Milestones M0–M7 are done; PLAN.md's milestone table lists them. M0–M6 are on `main`
-  and pushed, and CI passed on M6 (`1267c54`). M7 was committed on 2026-12-07 as
-  `b61f008` on the branch `claude/m7-services` and was not pushed at the time of writing.
+- Milestones M0–M7 are done; PLAN.md's milestone table lists them. All of them are on
+  `main` and pushed. CI passed on M6 (`1267c54`). M7 (`b61f008`) and this log
+  (`9c7b68d`) were committed on the branch `claude/m7-services` and reached `main` by a
+  fast-forward push on 2026-12-07.
 - `v0.1.0` is not tagged. It waits for the owner's test of the release packages on the
   first target machine, an Intel Core i7-8700K with UHD 630 graphics, and for the fixes
   that test brings. Pushing a `v*` tag drafts the GitHub release: ask before doing it.
