@@ -55,6 +55,24 @@ pub enum Command {
         #[arg(long)]
         keys: bool,
     },
+    /// Show which processes decode, encode or transcode video, how (Quick Sync, VA-API,
+    /// Vulkan Video or the CPU), on which GPU engines and how much they use, next to
+    /// each GPU's engine loads
+    Video {
+        /// Use the mock video work instead of this machine's
+        #[arg(long, conflicts_with = "replay")]
+        mock: bool,
+        /// Read a captured tree instead of / (a test fixture)
+        #[arg(long, value_name = "DIR")]
+        replay: Option<PathBuf>,
+        /// How long to watch before printing: averages and peaks cover it, and sessions
+        /// that end during it are listed. 2s, 30s or 5m
+        #[arg(long, default_value = "2s", value_parser = parse_duration)]
+        duration: Duration,
+        /// Print JSON instead of tables
+        #[arg(long)]
+        json: bool,
+    },
     /// Show what the privileged helper reads: through the system service, or with
     /// --session from a helper started with pkexec for this command
     Helper {

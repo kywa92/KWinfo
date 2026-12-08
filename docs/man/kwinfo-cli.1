@@ -65,6 +65,22 @@ type
 .TP
 \fB\-\-keys\fR
 Show each service\*(Aqs key, as \fBpinned\fR in the \fB[services]\fR section of config.toml lists it
+.SS video
+\fBkwinfo\-cli video\fR [\fB\-\-mock\fR] [\fB\-\-replay\fR] [\fB\-\-duration\fR] [\fB\-\-json\fR]
+.PP
+Show which processes decode, encode or transcode video, how (Quick Sync, VA\-API, Vulkan Video or the CPU), on which GPU engines and how much they use, next to each GPU\*(Aqs engine loads
+.TP
+\fB\-\-mock\fR
+Use the mock video work instead of this machine\*(Aqs
+.TP
+\fB\-\-replay\fR \fI<DIR>\fR
+Read a captured tree instead of / (a test fixture)
+.TP
+\fB\-\-duration\fR \fI<DURATION>\fR [default: 2s]
+How long to watch before printing: averages and peaks cover it, and sessions that end during it are listed. 2s, 30s or 5m
+.TP
+\fB\-\-json\fR
+Print JSON instead of tables
 .SS helper
 \fBkwinfo\-cli helper\fR [\fB\-\-session\fR] [\fB\-\-fahrenheit\fR]
 .PP

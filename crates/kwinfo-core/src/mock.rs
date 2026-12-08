@@ -438,7 +438,7 @@ impl Builder {
         );
         self.analog(
             d,
-            Channel::new(&id, "clock.core", "GPU Clock", Kind::Clock),
+            Channel::new(&id, "gt0.act_freq", "GPU Clock", Kind::Clock),
             Analog {
                 base: 1150.0,
                 amplitude: 250.0,
@@ -462,7 +462,7 @@ impl Builder {
         );
         self.analog(
             d,
-            Channel::new(&id, "usage.core", "GPU Core Load", Kind::Usage),
+            Channel::new(&id, "pmu.render", "GPU Core Load", Kind::Usage),
             Analog {
                 base: 35.0,
                 amplitude: 30.0,
@@ -474,11 +474,28 @@ impl Builder {
         );
         self.analog(
             d,
-            Channel::new(&id, "usage.video", "GPU Video Engine Load", Kind::Usage),
+            Channel::new(&id, "pmu.video", "GPU Video Engine Load", Kind::Usage),
             Analog {
-                base: 5.0,
+                base: 40.0,
+                amplitude: 15.0,
+                period: 31.0,
+                jitter: 2.0,
+                min: 0.0,
+                max: 100.0,
+            },
+        );
+        self.analog(
+            d,
+            Channel::new(
+                &id,
+                "pmu.video_enhance",
+                "GPU Video Enhance Load",
+                Kind::Usage,
+            ),
+            Analog {
+                base: 12.0,
                 amplitude: 5.0,
-                period: 40.0,
+                period: 17.0,
                 jitter: 1.0,
                 min: 0.0,
                 max: 100.0,

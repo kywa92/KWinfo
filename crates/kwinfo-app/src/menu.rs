@@ -80,7 +80,7 @@ pub fn channel(
     };
     if ui
         .button(log)
-        .on_hover_text("Marks the sensor for the CSV log when it covers marked sensors only (Settings → Logging)")
+        .on_hover_text("Marks the sensor for the CSV log when it covers marked sensors only (Settings > Logging)")
         .clicked()
     {
         action!("sensor.log", channel = %id, on = !settings.log);

@@ -422,6 +422,22 @@ fn component_label(chip: &str, kind: SensorType, label: &str) -> Option<String> 
                 Some(format!("Core #{core}"))
             }
         }
+        ("amdgpu", _) => {
+            let name = match label {
+                "edge" => "GPU Temperature",
+                "junction" => "GPU Hot Spot Temperature",
+                "mem" => "GPU Memory Temperature",
+                "vddgfx" => "GPU Core Voltage",
+                "vddnb" => "GPU SoC Voltage",
+                // On an APU, the whole package's: CPU and GPU together.
+                "PPT" | "slowPPT" => "Package Power (PPT)",
+                "fastPPT" => "Package Power (fast PPT)",
+                "sclk" => "GPU Clock",
+                "mclk" => "GPU Memory Clock",
+                _ => return None,
+            };
+            Some(name.to_string())
+        }
         ("nvme", SensorType::Temp) => {
             if label == "Composite" {
                 Some("Drive Temperature".to_string())

@@ -15,6 +15,29 @@ pub(crate) const PCI_IDS_PATHS: [&str; 3] = [
     "usr/share/pci.ids",
 ];
 
+/// Where libdrm installs its list of AMD GPU names, relative to the root.
+pub(crate) const AMDGPU_IDS_PATH: &str = "usr/share/libdrm/amdgpu.ids";
+
+/// "AMD Radeon 780M Graphics" from libdrm's list of AMD GPUs by device id and revision:
+/// pci.ids names integrated GPUs by their chip ("Phoenix1"), and the same chip is a 780M,
+/// 760M or 740M by its revision. Lines are `15BF,\tC4,\tAMD Radeon 780M Graphics`;
+/// indented lines name single boards and are skipped.
+pub(crate) fn amdgpu_name(root: &SysRoot, device: u32, revision: u32) -> Option<String> {
+    let text = std::fs::read_to_string(root.path(AMDGPU_IDS_PATH)).ok()?;
+    text.lines()
+        .filter(|line| !line.starts_with(['#', '\t', ' ']))
+        .find_map(|line| {
+            let mut fields = line.splitn(3, ',').map(str::trim);
+            let (Some(d), Some(r), Some(name)) = (fields.next(), fields.next(), fields.next())
+            else {
+                return None;
+            };
+            let matches = u32::from_str_radix(d, 16).ok() == Some(device)
+                && u32::from_str_radix(r, 16).ok() == Some(revision);
+            (matches && !name.is_empty()).then(|| name.to_string())
+        })
+}
+
 /// Whether `s` is a PCI address such as `0000:00:02.0` (domain, bus, device, function).
 pub(crate) fn is_pci_address(s: &str) -> bool {
     let mut parts = s.split(':');

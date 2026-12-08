@@ -668,18 +668,40 @@ fn logging_from_the_toolbar_writes_a_csv_file() {
     harness.get_by_label("Stop logging").click();
     harness.step();
     wait_for(&mut harness, |h| !h.state().logging_status().active);
+    // The video log stops at the services backend's next poll.
+    wait_for(&mut harness, |h| {
+        !h.state().services().video_log_status().active
+    });
 
     let files: Vec<_> = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|e| e.unwrap().path())
         .collect();
-    assert_eq!(files.len(), 1, "{files:?}");
-    let text = std::fs::read_to_string(&files[0]).unwrap();
+    // The sensors, and the mock's video work in a file of its own.
+    assert_eq!(files.len(), 2, "{files:?}");
+    let video_file = |path: &&std::path::PathBuf| {
+        path.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("kwinfo-video-")
+    };
+    let sensors = files.iter().find(|p| !video_file(p)).unwrap();
+    let text = std::fs::read_to_string(sensors).unwrap();
     assert!(
         text.starts_with("time_utc,elapsed_s,CPU [#0]: Mock Hexa-Core 6000X / CPU Package [°C],"),
         "{text}"
     );
     assert!(text.lines().count() >= 3);
+
+    let video = files.iter().find(video_file).unwrap();
+    let text = std::fs::read_to_string(video).unwrap();
+    assert!(
+        text.starts_with("time_utc,elapsed_s,pid,process,app,user,service,operation,"),
+        "{text}"
+    );
+    assert!(text.contains(",2841,ffmpeg,jellyfin,jellyfin,"), "{text}");
+    let status = harness.state().services().video_log_status();
+    assert!(status.rows >= 5, "{status:?}");
 }
 
 #[test]
@@ -916,7 +938,13 @@ fn services_pinned_before_are_in_the_first_poll() {
         .collect();
     assert_eq!(
         rows,
-        ["CPU Usage", "Memory Used", "GPU Load", "GPU Memory Used"]
+        [
+            "CPU Usage",
+            "Memory Used",
+            "GPU Load",
+            "GPU Video Load",
+            "GPU Memory Used"
+        ]
     );
 }
 
@@ -935,4 +963,87 @@ fn header_clicks_sort_the_services() {
     harness.get_by_label("Service").click();
     harness.run();
     assert!(top(&harness, "jellyfin", "cups"), "Z to A");
+}
+
+/// Opens the Video view and waits for the mock's video work: it comes at once, not at
+/// the next poll a minute away.
+fn video_view(harness: &mut Harness<'_, KwinfoApp>) {
+    switch_to(harness, MainView::Video);
+    wait_for(harness, |h| shown(h, "ffmpeg (jellyfin)"));
+}
+
+#[test]
+fn the_video_view_shows_the_engines_the_work_and_the_ended_sessions() {
+    let mut harness = app(Config::default(), None);
+    video_view(&mut harness);
+    for label in [
+        "GPU [#0]: Mock Graphics 630",
+        "GPU Video Engine Load trend",
+        "GPU Video Enhance Load trend",
+        "HandBrakeCLI (Terminal)",
+        "Transcode to HEVC",
+        "Media decoder (Firefox Web Browser)",
+        "obs (OBS Studio)",
+        "Trend of ffmpeg (jellyfin)",
+        "4 processes working on video · 2 on a GPU · 2 on the CPU, using",
+        "Ended sessions (3)",
+        "totem (Videos)",
+    ] {
+        let found = harness.query_all_by_label_contains(label).next().is_some();
+        assert!(found, "{label}");
+    }
+    assert!(
+        harness.state().video_state().trend_len(2841) >= 1,
+        "the trend has the first reading"
+    );
+
+    // An engine tile opens the engine's graph.
+    harness.get_by_label("GPU Video Engine Load trend").click();
+    harness.run();
+    assert_eq!(
+        harness.state().open_graphs(),
+        vec![id("drm:mock:gpu0/pmu.video")]
+    );
+}
+
+#[test]
+fn a_video_process_pins_its_service_for_its_video_engine_graph() {
+    const FIREFOX: &str = "app:1000:firefox_firefox";
+    // Not the jellyfin row: an ended session has the same name.
+    const ROW: &str = "Media decoder (Firefox Web Browser)";
+    let mut harness = app(Config::default(), None);
+    video_view(&mut harness);
+    menu(&mut harness, ROW, "Show video engine graph");
+    assert!(pinned(&harness, FIREFOX), "pinned first");
+    assert_eq!(
+        harness.state().open_graphs(),
+        vec![id("svc:app:1000:firefox_firefox/video")]
+    );
+    wait_for(&mut harness, |h| shown(h, "Graph of GPU Video Load"));
+
+    menu(&mut harness, ROW, "Remove from sensors");
+    assert!(!pinned(&harness, FIREFOX));
+    assert!(harness.state().open_graphs().is_empty());
+}
+
+#[test]
+fn the_filter_and_the_headers_narrow_and_sort_the_video_view() {
+    let mut harness = app(Config::default(), None);
+    video_view(&mut harness);
+    filter(&mut harness, "quick sync");
+    assert!(shown(&harness, "ffmpeg (jellyfin)"));
+    assert!(!shown(&harness, "mpv (mpv Media Player)"));
+    assert!(shown(&harness, "1 process"));
+    assert!(shown(&harness, "Ended sessions (1)"), "the sessions too");
+
+    harness.key_press(Key::Escape);
+    harness.run();
+    assert!(shown(&harness, "mpv (mpv Media Player)"));
+    harness.get_by_label("CPU").click();
+    harness.run();
+    assert_eq!(
+        harness.state().video_state().sort,
+        kwinfo_app::video::VideoColumn::Cpu
+    );
+    assert!(harness.state().video_state().descending, "largest first");
 }

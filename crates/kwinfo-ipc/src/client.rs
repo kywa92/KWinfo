@@ -7,6 +7,7 @@
 //! or, when asked, starts a session helper (`pkexec kwinfo-helper stdio`), which asks
 //! for an administrator password once and lives until KWinfo quits.
 
+use std::collections::HashMap;
 use std::io::{self, BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -16,13 +17,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kwinfo_core::services::{ClientReading, GpuClientSource};
+use kwinfo_core::video::libraries::Libraries;
 use kwinfo_core::{Backend, Channel, Device, Sample};
 use tracing::{debug, info, warn};
 
 use crate::framing::{read_message, write_message};
 use crate::{
-    Capabilities, DeviceEntry, LOCAL_HELPER_PATH, LOCAL_MANIFEST_PATH, PACKAGED_HELPER_PATH,
-    PROTOCOL_VERSION, Request, Response,
+    Capabilities, DeviceEntry, LOCAL_HELPER_PATH, LOCAL_MANIFEST_PATH, MAX_LIBRARY_PIDS,
+    PACKAGED_HELPER_PATH, PROTOCOL_VERSION, Request, Response,
 };
 
 /// How often a missing service is looked for again.
@@ -218,6 +220,7 @@ mod service {
                 Request::Enumerate => self.proxy.call("Enumerate", &()),
                 Request::Sample => self.proxy.call("Sample", &()),
                 Request::DrmClients => self.proxy.call("DrmClients", &()),
+                Request::VideoLibraries { pids } => self.proxy.call("VideoLibraries", &(pids,)),
             }
             .map_err(classify)?;
             serde_json::from_str(&json)
@@ -358,6 +361,10 @@ struct Data {
     /// Every process's GPU clients, fetched with the samples once someone asked for them.
     clients: Option<ClientReading>,
     wants_clients: bool,
+    /// Processes whose video libraries the Video view asked for, fetched with the next
+    /// samples, and the latest answer.
+    wanted_libraries: Vec<u32>,
+    libraries: HashMap<u32, Libraries>,
     /// Counts the answers to `Sample`, so that a tick can wait for a fresh one.
     sample_seq: u64,
     /// The devices changed since the sampler last enumerated.
@@ -462,16 +469,47 @@ pub struct HelperGpuClients {
     shared: Arc<Shared>,
 }
 
+impl HelperGpuClients {
+    /// The running helper's capabilities.
+    fn capabilities(&self) -> Option<Capabilities> {
+        match self.shared.state() {
+            HelperState::Running { capabilities, .. } => Some(capabilities),
+            _ => None,
+        }
+    }
+}
+
 impl GpuClientSource for HelperGpuClients {
     fn clients(&mut self) -> Option<ClientReading> {
-        let running = match self.shared.state() {
-            HelperState::Running { capabilities, .. } => capabilities.gpu_clients,
-            _ => false,
-        };
+        let running = self.capabilities().is_some_and(|c| c.gpu_clients);
         let mut data = self.shared.data();
         // From the next tick on, the worker fetches them with the samples.
         data.wants_clients = true;
         if running { data.clients.clone() } else { None }
+    }
+
+    /// What the helper answered so far; the processes not answered yet are asked about
+    /// with the next samples.
+    fn libraries(&mut self, pids: &[u32]) -> Option<Vec<(u32, Libraries)>> {
+        if !self.capabilities().is_some_and(|c| c.video_libraries) {
+            return None;
+        }
+        let mut data = self.shared.data();
+        let found: Vec<(u32, Libraries)> = pids
+            .iter()
+            .filter_map(|pid| data.libraries.get(pid).map(|l| (*pid, l.clone())))
+            .collect();
+        data.wanted_libraries = pids
+            .iter()
+            .filter(|pid| !data.libraries.contains_key(pid))
+            .copied()
+            .collect();
+        Some(found)
+    }
+
+    /// The helper reads the engine counters of i915 GPUs.
+    fn engine_counters(&self, driver: &str) -> bool {
+        driver == "i915" && self.capabilities().is_some_and(|c| c.gpu_pmu)
     }
 }
 
@@ -607,6 +645,8 @@ struct Worker {
     devices_at: Option<Instant>,
     /// The connected helper answers [`Request::DrmClients`].
     gpu_clients: bool,
+    /// The connected helper answers [`Request::VideoLibraries`].
+    video_libraries: bool,
 }
 
 impl Worker {
@@ -619,6 +659,7 @@ impl Worker {
             link: None,
             devices_at: None,
             gpu_clients: false,
+            video_libraries: false,
         }
     }
 
@@ -705,6 +746,7 @@ impl Worker {
         };
         self.fetch_devices(link)?;
         self.gpu_clients = capabilities.gpu_clients;
+        self.video_libraries = capabilities.video_libraries;
         for note in &capabilities.notes {
             info!(target: "kwinfo::helper", "{note}");
         }
@@ -740,6 +782,13 @@ impl Worker {
             .devices_at
             .is_none_or(|t| t.elapsed() >= REFRESH_DEVICES);
         let wants_clients = self.gpu_clients && self.shared.data().wants_clients;
+        let wanted_libraries = if self.video_libraries {
+            let mut wanted = std::mem::take(&mut self.shared.data().wanted_libraries);
+            wanted.truncate(MAX_LIBRARY_PIDS);
+            wanted
+        } else {
+            Vec::new()
+        };
         let result = (if refresh {
             self.fetch_devices(link.as_mut())
         } else {
@@ -754,10 +803,17 @@ impl Worker {
             } else {
                 None
             };
-            Ok((samples, clients))
+            let libraries = if wanted_libraries.is_empty() {
+                None
+            } else {
+                Some(link.call(&Request::VideoLibraries {
+                    pids: wanted_libraries,
+                })?)
+            };
+            Ok((samples, clients, libraries))
         });
         match result {
-            Ok((samples, clients)) => {
+            Ok((samples, clients, libraries)) => {
                 let mut data = self.shared.data();
                 match samples {
                     Response::Samples { samples } => {
@@ -777,6 +833,18 @@ impl Worker {
                     Some(other) => {
                         warn!(target: "kwinfo::helper", "unexpected answer to DrmClients: {other:?}");
                         data.clients = None;
+                    }
+                    None => {}
+                }
+                match libraries {
+                    Some(Response::VideoLibraries { libraries }) => {
+                        data.libraries = libraries
+                            .into_iter()
+                            .map(|entry| (entry.pid, entry.libraries))
+                            .collect();
+                    }
+                    Some(other) => {
+                        warn!(target: "kwinfo::helper", "unexpected answer to VideoLibraries: {other:?}");
                     }
                     None => {}
                 }

@@ -11,12 +11,43 @@ minimum, maximum and average, sub-groups, renaming, hiding, colours and per-sens
 monitoring switches; any sensor opens a live graph; a privileged helper adds CPU power,
 core voltages, package C-states, S.M.A.R.T. data and GPU load; sensors can be logged to
 CSV, watched with alerts and shown in the system tray. A Services view shows the CPU,
-memory, GPU load and GPU memory of every service and desktop app. The first target is an
-Intel Core i7-8700K with UHD 630 graphics, followed by a ThinkPad X1 Carbon (Gen 11 or
-older) on Ubuntu 24.04 and an Intel server on Debian 13, both with integrated graphics;
-other hardware works as far as the kernel's drivers reach.
+memory, GPU load and GPU memory of every service and desktop app, and a Video view the
+video work of every app, in software or on the GPU. The first target is an Intel Core
+i7-8700K with UHD 630 graphics, followed by a ThinkPad X1 Carbon (Gen 11 or older) on
+Ubuntu 24.04 and an Intel server on Debian 13, both with integrated graphics, and AMD's
+Radeon 780M as the model of RDNA mobile integrated graphics; other hardware works as far
+as the kernel's drivers reach.
 
 ### Added
+
+- Video (milestone M8). A third entry in the switch at the top of the window. The Video
+  view shows each GPU's engines as two-minute graphs with average and peak, and every
+  process decoding, encoding or transcoding video: the work and codecs, the method of
+  each stage (Quick Sync, VA-API, Vulkan Video, VDPAU, NVENC/NVDEC, OpenCL or Software),
+  the GPU engines it uses and their load, its video engine load and CPU share, how long it
+  has worked, a two-minute graph, and its session's averages and peaks; then the sessions
+  that ended. The work is found from the drivers' per-client engine time, the command
+  lines of ffmpeg (also Jellyfin's, Emby's and Plex's builds), GStreamer, HandBrakeCLI
+  and codec tools, and the video libraries a process loaded; other apps by what they
+  usually do, shown as a guess. The rows sort and filter like the Services view, and a
+  process's service can be added to the sensors, where it gets a GPU Video Load row. A
+  Video Apps group in the sensor table counts software and hardware video processes and
+  the CPU share of software video work.
+- Video logs: while CSV logging runs, `kwinfo-video-<stamp>.csv` (a row per working
+  process at every logged tick) and `kwinfo-video-sessions-<stamp>.csv` (a row per ended
+  session with its averages, peaks and command line) next to the sensor log.
+- `kwinfo-cli video` prints the engines, the processes at work and the ended sessions
+  after watching for `--duration`, or JSON with `--json`.
+- AMD APUs: an `amd_gpu` backend reads the firmware's graphics and video engine load
+  (`gpu_busy_percent`, `vcn_busy_percent`) and video clocks (`gpu_metrics` 2.1 and 3.0)
+  without privileges; GPUs are named from libdrm's `amdgpu.ids` by PCI revision ("AMD
+  Radeon 780M Graphics" rather than "Phoenix1"), which snapshots copy; amdgpu's sensors get
+  readable names (GPU Temperature, GPU Core Voltage, GPU SoC Voltage, Package Power (PPT),
+  GPU Clock). A synthetic Radeon 780M laptop joins the fixtures.
+- The helper reports each Intel video engine on its own where a GPU has two (GPU Video
+  Engine 1 Load, GPU Video Engine 2 Load) and answers a new `VideoLibraries` request: for
+  other users' processes, which video API and codec plugins they loaded, never the
+  memory map itself.
 
 - Services (milestone M7). A Sensors | Services switch at the top of the window. The
   Services view lists every system service, user service, desktop app (all instances of
@@ -172,6 +203,9 @@ other hardware works as far as the kernel's drivers reach.
 
 ### Changed
 
+- The mock GPU is keyed and labelled like an Intel GPU read through the helper (GPU
+  Clock, GPU Core Load, GPU Video Engine Load, GPU Video Enhance Load), and the mock
+  backend has video work and ended sessions.
 - `kwinfo-helper uninstall` leaves the D-Bus activation file and the polkit action in
   place when the Debian package has been installed over a local install and owns them.
 - The command lines of `kwinfo`, `kwinfo-cli` and `kwinfo-helper` live in each binary's
@@ -196,6 +230,8 @@ other hardware works as far as the kernel's drivers reach.
 
 ### Fixed
 
+- A reading that rounds to zero from below, such as an empty sum of CPU shares, showed as
+  "-0.0".
 - An app-level test flaked on slow CI runners (`Harness::run exceeded max_steps`); the
   interaction tests now allow more frames to settle and step while background work runs.
 

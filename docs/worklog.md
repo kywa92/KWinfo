@@ -6,7 +6,7 @@ should read [worklog.html](worklog.html), which tells the same story in plainer 
 [PLAN.md](../PLAN.md) is the design and [CHANGELOG.md](../CHANGELOG.md) is what users
 see. Add every piece of work to both log files.
 
-Last updated 2026-12-08, after the serde_json fix.
+Last updated 2026-12-08, with M8 committed on `claude/m8-video`.
 
 ## Where things stand
 
@@ -15,10 +15,13 @@ Last updated 2026-12-08, after the serde_json fix.
   (`9c7b68d`, `229971c`) were committed on the branch `claude/m7-services` and reached
   `main` by a fast-forward push on 2026-12-07.
 - CI on `main` then failed in one job, cargo-deny: two new advisories against
-  serde_json 1.0.154 (RUSTSEC-2026-0649 and RUSTSEC-2026-0650). The commit "fix:
-  serde_json 1.0.157 for two security advisories" moves `Cargo.lock` to 1.0.157 and
-  changes nothing else. It is the first commit on the branch `claude/m8-video` and is not
-  pushed yet: each push needs the owner's approval.
+  serde_json 1.0.154 (RUSTSEC-2026-0649 and RUSTSEC-2026-0650). The fix (`c7fb96c`)
+  moves `Cargo.lock` to 1.0.157 and changes nothing else. It is the first commit on the
+  branch `claude/m8-video`, so it can go to `main` alone.
+- M8, video work, is committed on `claude/m8-video`, on top of that fix. M8 adds AMD's
+  RDNA mobile integrated graphics, modelled on the Radeon 780M, as a target that only a
+  fixture has exercised so far.
+- Nothing on `claude/m8-video` is pushed yet: each push needs the owner's approval.
 - `v0.1.0` is not tagged. It waits for the owner's test of the release packages on the
   first target machine, an Intel Core i7-8700K with UHD 630 graphics, and for the fixes
   that test brings. Pushing a `v*` tag drafts the GitHub release: ask before doing it.
@@ -129,6 +132,17 @@ Packages can be built and smoke-tested in arm64 Linux containers (OrbStack) with
   the accessibility tree. Filter first, or assert on `latest_snapshot()`.
 - **Coordinates:** never click at fixed coordinates. Take positions from a node, such
   as `get_by_label("Sensor").rect().center().y`.
+- **Arrows:** the bundled fonts have no `→` (U+2192) either. The Video view writes
+  "H.264 to HEVC", and hover texts write "Settings > Logging".
+- **Label text:** in kittest a label's text is the node's `value()`, not its `label()`.
+  `get_by_label` and `query_all_by_label_contains` match it; a custom search over
+  `node.label()` finds nothing.
+- **Table width:** the default window is 780 px wide. A `TableBuilder` whose columns add
+  up to more pushes its last columns off screen, where kittest cannot click them. Size
+  the columns to fit and leave the last one as `remainder()`.
+- **Mock values:** the mock backend draws every channel's noise from one random
+  sequence, so adding a mock channel changes later readings and the sensor-table
+  snapshots. Check that `*.diff.png` shows only digits before accepting them.
 
 ## History
 
@@ -395,7 +409,7 @@ Not verified, because it needs the machines:
 - the cost of reading services on a server with many units and processes;
 - the window on Ubuntu's GNOME (Wayland) and on the server's desktop.
 
-### Pushing M7, and a cargo-deny failure (2026-12-07 and 08)
+### Pushing M7, and a cargo-deny failure (2026-12-07 and 08, `c7fb96c`)
 
 The owner asked to push to `main`. `1267c54..229971c` went up as a fast-forward. CI then
 failed only in cargo-deny: two advisories published on 2026-12-06, after M7 was checked,
@@ -413,10 +427,169 @@ work. Checked in a clean checkout of `229971c` with only the new `Cargo.lock`:
 `cargo deny check` (advisories, bans, licenses and sources), clippy with `-D warnings`
 and `cargo test --workspace --locked` (279 tests) pass.
 
+M8's `kwinfo-cli` change also touches `Cargo.lock`: it adds `serde_json` to
+kwinfo-cli's dependencies.
+
+### M8: video work (2026-12-07 and 08, on `claude/m8-video`)
+
+The request: "Add detailed logging, graphs and statistics for all video engines and
+hardware that's operating. This should include software video workers like software
+encode, decode or transcode, radeon rdna mobile integrated graphics, Intel integrated
+graphics and qsv quick sync encode, transcode and decode, and what apps are using what
+video methods and engines as well as their usage percent". The design is in PLAN.md
+sections 3.9, 4.6 and 6.5. Three research agents read the kernel, Mesa, libdrm, ffmpeg
+and the distributions' packages first; their findings are below.
+
+What was built, by place:
+
+| Where | What |
+|---|---|
+| `kwinfo-core/src/video.rs` and `video/` | The video model. `analysis.rs` reads command lines (ffmpeg and its Jellyfin, Emby and Plex builds, `gst-launch-1.0`, HandBrakeCLI, one-codec tools, other apps by name). `libraries.rs` reduces `/proc/<pid>/maps` to the video API and codec plugins. `tracker.rs` turns them and the GPU clients into a `VideoTable` per tick, with sessions. `log.rs` writes the two CSV logs. `mock.rs` is the mock's video work. `is_engine_channel` picks a GPU's engine rows for the Video view |
+| `services/gpu_clients.rs` | Each client records the pid that holds it. `amd_vcn` reads the VCN version and instances from `ip_discovery`, and `unify_vcn` reports VCN 4's `enc` ring as one `video` class. `is_video_engine`, `engine_order` and the engine labels |
+| `services/live.rs` | Builds the video table when something wants it. Sums each GPU's clients into engine loads (`clients.<class>`) when every process counts, leaving out the classes the helper's PMU or AMD's firmware already reports (`device_wide_classes`) |
+| `services/backend.rs` | Engine rows per GPU; the Video Apps group (`video:apps` with `software.cpu`, `software.processes`, `hardware.processes`); a pinned service's `video` row (GPU Video Load); `set_video_view_open`, `video_table`, `set_video_log` and `video_log_status`. The video log is written here, on the sampler thread |
+| `backends/amd_gpu.rs` | New backend: `gpu_busy_percent`, `vcn_busy_percent` and `gpu_metrics` 2.1 and 3.0, as `amdgpu.busy`, `amdgpu.vcn`, `amdgpu.vclk` and `amdgpu.dclk` |
+| `backends/pci.rs`, `drm.rs`, `hwmon.rs` | `amdgpu_name` looks a GPU up in libdrm's `amdgpu.ids` by device and PCI revision; `drm.rs` reads `revision`. amdgpu's hwmon labels |
+| `snapshot.rs` | Copies the `amdgpu.ids` lines of the GPUs it finds, the AMD files above and `ip_discovery` |
+| `format.rs`, `logging.rs`, `mock.rs`, `model.rs` | No more "-0.0". `create_unique`, `utc_day` and `file_stamp` are shared with the video log. The mock GPU is keyed like an Intel GPU read through the helper, with Video Enhance added. `Category::Video` |
+| `kwinfo-ipc`, `kwinfo-helper` | `Request::VideoLibraries` (at most `MAX_LIBRARY_PIDS`, 64), `Capabilities::video_libraries` and `ProcessLibraries`, over stdio and D-Bus. `DrmClients` answers now carry the holding pid. The PMU provider reads every engine of a class (`pmu.video0`, `pmu.video1`) |
+| `kwinfo-app/src/video.rs`, `app.rs` | The Video view (more below), `MainView::Video` and `Icon::Film` |
+| `csvlog.rs` | Starts and stops the video log with the sensor log; its files in the toolbar hover and the Logging tab |
+| `kwinfo-cli` | `kwinfo-cli video [--mock \| --replay DIR] [--duration 2s] [--json]` |
+| Tests | The fixture `tests/fixtures/synthetic-780m` (see tests/fixtures/README.md) and `kwinfo-core/tests/synthetic_780m.rs`. Unit tests in each new module. Three interaction tests of the Video view. CLI tests for text and JSON. The previews `app_video_*`, `app_video_tooltip_dark`, `app_780m_dark` and `app_780m_video_dark` |
+| Docs | The README's "Video" section with `docs/screenshots/video-dark.png` (the other screenshots were redrawn for the three-way switch), CHANGELOG, PLAN.md, docs/helper.md, tests/fixtures/README.md, the man page and the AppStream metadata |
+
+How a process gets a row (`tracker.rs`):
+
+- Its command line asks for video work. It keeps the row for as long as it runs and is
+  marked idle while it waits.
+- One of its GPU clients keeps a video engine busy.
+- It is a player, recorder or codec tool by name and uses the CPU: 3 % of one CPU, 25 %
+  for a recorder. That is software work, and the operation is a guess, shown in italics.
+
+A row stays 10 s after its work stops. When it goes, its session moves to the table's
+ended sessions and to the log. Processes are looked at only while the Video view is
+open, the Video Apps rows are shown, or video logging runs. New processes are read every
+tick, all processes every 5 s, and the libraries of working processes every 60 s.
+
+The Video view (`kwinfo-app/src/video.rs`):
+
+- **Engine tiles** per GPU from the sampler's history: the last two minutes, the reading,
+  average and peak. `tile_layout` fits as many as it can per row (at least 176 px each)
+  and spreads them evenly over the rows. A click opens the channel's graph.
+- **A summary line:** processes at work, on a GPU and on the CPU, the CPU share of the
+  software work, and the GPU scope; then the table's notes.
+- **The process table:** Process, Work, Method, GPU Engines, Video, CPU, Active, and
+  "Last 2 min". The last is drawn from `VideoState`'s trends, up to 600 points per pid,
+  recorded once per table while the view is drawn. Idle rows sort last. The tooltip,
+  context menu and double-click are described in PLAN.md section 4.6.
+- **Ended sessions:** a collapsible table whose Process, Work and Method columns line up
+  with the table above.
+- `sync_services_view` tells the services backend which views are open and calls
+  `tick_now` when one opens.
+
+Decisions and things learned:
+
+- **Intel cannot tell decoding from encoding.** Its video engines (VCS) do both, and i915
+  reports them as one `video` class. ffmpeg's, GStreamer's and HandBrakeCLI's command
+  lines say which; for other apps KWinfo guesses from what they are.
+- **AMD's VCN 4 and later count decoding as encoding.** One unified ring serves both
+  and shows as `enc`. The uapi comment in `amdgpu_drm.h` says
+  `AMDGPU_HW_IP_VCN_ENC` "is re-used to support both encoding and decoding jobs", and
+  `vcn_v4_0.c` says "re-use enc ring as unified ring". A 780M playing video with mpv
+  shows its decoding as `enc`
+  ([drm/amd#3784](https://gitlab.freedesktop.org/drm/amd/-/issues/3784)). Rembrandt's
+  VCN 3.1.1 still splits `dec` and `enc`. KWinfo reports the unified ring as `video`,
+  with as many engines as the GPU has VCN instances.
+- **amdgpu's per-client time includes time queued in the ring.** One client can then
+  read more than the engine was busy, and a sum can pass 100 %; sums are capped at 100.
+- **AMD device-wide load without root.** `vcn_busy_percent` arrived in Linux 6.10
+  (commit `d1b2703cc287`) for Rembrandt, Phoenix, Hawk Point and Strix Point, and in
+  6.15 for Krackan and Strix Halo. Ubuntu 24.04's 6.8 lacks it. The fallback is
+  `gpu_metrics`: format 2.1 on Rembrandt, Phoenix and Hawk Point, which has the media
+  activity in hundredths of a percent and the average VCLK and DCLK; format 3.0 on the
+  Strix APUs, whose VCN activity is left out because its unit is unclear. Firmware
+  fields that are not filled read as all ones and are skipped.
+- **PPT on an APU is the whole package**, CPU included (µW), so the row is "Package
+  Power (PPT)", not GPU power. SMU 14 (Strix) reports 0 for vddgfx and vddnb; KWinfo
+  shows those zeros for now.
+- **Names:** `pci.ids` calls the 780M's chip "Phoenix1"; libdrm's `amdgpu.ids` has the
+  marketing names by revision
+  ([amdgpu.ids](https://gitlab.freedesktop.org/mesa/drm/-/blob/92e145ce8f6a/data/amdgpu.ids)).
+  The fixture carries the 15BF lines with libdrm's MIT notice.
+- **Two video engines on Intel laptops:** Tiger Lake and later laptop parts have two
+  VCS. The PMU numbers them `vcs0` and `vcs1` whatever their hardware number. The class
+  row is their average, which is what the clients' figures add up to.
+- **`xe` wakes the GPU** when a client's fdinfo is read (`show_run_ticks` takes runtime
+  PM and forcewake). Lunar Lake and Battlemage use `xe` by default in 6.12; Meteor Lake,
+  Tiger Lake, Alder Lake and DG2 stay on i915. The targets are i915, so this is a note
+  for later.
+- **Debian 13's kernel restricts perf** (`CONFIG_SECURITY_PERF_EVENTS_RESTRICT`, so
+  `perf_event_paranoid` is 3). The helper's `CAP_PERFMON` still opens the PMU.
+- **Quick Sync** shows as `libmfx-gen.so` (oneVPL, Gen 12 and later; Ubuntu's `libvpl2`,
+  Debian's `libmfx-gen1.2`) or `libmfxhw64.so` (the older Media SDK) in a process's map.
+  VA-API shows as the driver it loaded (`iHD_drv_video.so`, `radeonsi_drv_video.so`).
+  Codec libraries linked into a program (`libx264`, `libdav1d`) only say what it could
+  do, so they never make a row.
+- **Firefox** decodes in its RDD process (`-contentproc … rdd`), which the view calls
+  "Media decoder (Firefox Web Browser)".
+- **The helper's `DrmClients` answer now includes pids**, so the Video view can tie other
+  users' GPU work to processes. docs/helper.md's security notes say so, and no longer
+  claim the helper "cannot read a process's memory": with `CAP_SYS_PTRACE` it could open
+  `/proc/<pid>/mem`. It never does, and it takes no paths.
+- **Layout:** the first previews showed both tables wider than the 780 px window. The
+  columns were narrowed, the sessions table lost its indent, and the engine tiles
+  became `tile_layout`'s even rows.
+- **Clippy** wanted a type alias for a GPU's engine loads (`EngineLoads`).
+
+Sources, beyond the kernel tree:
+
+- [DRM client usage stats](https://docs.kernel.org/gpu/drm-usage-stats.html)
+- [intel_gpu_top](https://gitlab.freedesktop.org/drm/igt-gpu-tools/-/blob/master/tools/intel_gpu_top.c),
+  [nvtop](https://github.com/Syllo/nvtop) and [amdgpu_top](https://github.com/Umio-Yasuno/amdgpu_top)
+- [Tiger Lake configurations (Intel PRM)](https://cdrdv2-public.intel.com/703057/intel-gfx-prm-osrc-tgl-vol-04-configurations.pdf)
+- [Debian's perf_event_open restriction patch](https://salsa.debian.org/kernel-team/linux/-/raw/debian/6.12/trixie/debian/patches/features/all/security-perf-allow-further-restriction-of-perf_event_open.patch)
+- [Ubuntu's libvpl2 files](https://packages.ubuntu.com/noble/amd64/libvpl2/filelist),
+  [Debian's libmfx-gen1.2 files](https://packages.debian.org/trixie/amd64/libmfx-gen1.2/filelist),
+  [intel-mediasdk in Debian](https://tracker.debian.org/pkg/intel-mediasdk)
+- [ffmpeg's documentation](https://ffmpeg.org/ffmpeg.html)
+
+Checked on macOS on 2026-12-08:
+
+- fmt, clippy `--locked -D warnings`, `cargo xtask man --check` and `cargo deny check`
+  are clean. Clippy for the Linux target passes with and without default features.
+- `cargo test --workspace --locked` passes all 326 tests:
+
+  | Crate | Tests |
+  |---|---|
+  | core | 178 unit, 3 on the 8700K fixture, 1 on the X1 Carbon fixture, 2 on the 780M fixture |
+  | app | 49 unit, 33 interaction |
+  | helper | 32 unit, 3 end-to-end |
+  | ipc | 11 |
+  | diag | 6 |
+  | cli | 1 unit, 7 integration |
+
+- Ignored picture tests: snapshots 10/10 and graph snapshots 4/4, after accepting the
+  six sensor-table pictures whose readings changed with the mock's new channel (the
+  diffs were digits only). All 16 previews render; the Video view was checked by eye in
+  both themes, with its tooltip, on the 780M, and once with a 2.5 s trend window to see
+  the graphs filled.
+- xmllint on the AppStream metadata.
+
+Not verified, because it needs the machines:
+
+- real i915 fdinfo and PMU readings while a video plays (VA-API in Firefox and mpv) and
+  while ffmpeg transcodes with Quick Sync, compared with `intel_gpu_top`;
+- the helper's `VideoLibraries` and per-engine PMU rows inside the systemd sandbox;
+- the command lines and libraries of real Jellyfin, Plex, OBS and HandBrake processes;
+- anything on real AMD hardware: no AMD machine is available, so the 780M exists only
+  as the fixture;
+- the cost of watching processes on a busy server.
+
 ## Next steps
 
-1. Push the serde_json fix to `main`, so CI passes again. Ask first: every push needs the
-   owner's approval.
+1. Push: the serde_json fix (`c7fb96c`) can go to `main` alone, so CI passes again, and
+   M8 follows on `claude/m8-video`. Ask first: every push needs the owner's approval.
 2. On the X1 Carbon and on the server, install a .deb from a Release workflow run, or
    build one. Then run:
    - `kwinfo-cli services --sort memory`;
@@ -427,4 +600,11 @@ and `cargo test --workspace --locked` (279 tests) pass.
 
    A `sudo kwinfo-cli snapshot --out <dir>` from each machine would give real fixtures,
    though captures hold no processes or cgroups.
-3. Test on the i7-8700K and fix what it shows. Then ask about tagging `v0.1.0`.
+3. On the same machines, with the helper running, check M8's video work:
+   - play a video in Firefox and in `mpv --hwdec=vaapi`, then run
+     `kwinfo-cli video --duration 30s`;
+   - transcode with Quick Sync, for example
+     `ffmpeg -hwaccel qsv -c:v h264_qsv -i in.mp4 -c:v hevc_qsv out.mkv`, and compare
+     the Video view's engine tiles with `sudo intel_gpu_top`;
+   - check that the X1 Carbon shows both video engines (GPU Video Engine 1 and 2 Load).
+4. Test on the i7-8700K and fix what it shows. Then ask about tagging `v0.1.0`.

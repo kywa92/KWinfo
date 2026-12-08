@@ -237,6 +237,58 @@ fn app_window_services() {
     }
 }
 
+/// Switches to the Video view and lets a few polls arrive, for the trends.
+fn show_video(harness: &mut Harness<'_, KwinfoApp>, polls: u32) {
+    harness.state_mut().set_view(MainView::Video);
+    harness.run_steps(2);
+    for _ in 0..polls {
+        std::thread::sleep(Duration::from_millis(400));
+        harness.run_steps(4);
+    }
+}
+
+#[test]
+#[ignore = "renders with wgpu; run with --ignored on a machine with a GPU"]
+fn app_window_video() {
+    for (mode, name) in [
+        (ThemeMode::Dark, "app_video_dark"),
+        (ThemeMode::Light, "app_video_light"),
+    ] {
+        let mut harness = app_sized(
+            BackendChoice::Mock,
+            mode,
+            Config::default(),
+            egui::vec2(780.0, 720.0),
+            Duration::from_millis(400),
+        );
+        show_video(&mut harness, 6);
+        write(&mut harness, name);
+    }
+    // A process's tooltip: how it works, its engines, its session so far.
+    let mut harness = app(BackendChoice::Mock, ThemeMode::Dark, Config::default());
+    show_video(&mut harness, 2);
+    harness.get_by_label("HandBrakeCLI (Terminal)").hover();
+    harness.run_steps(6);
+    write(&mut harness, "app_video_tooltip_dark");
+}
+
+#[test]
+#[ignore = "renders with wgpu; run with --ignored on a machine with a GPU"]
+fn app_window_780m() {
+    // The real Linux backends reading the synthetic Radeon 780M laptop: amdgpu's
+    // sensors, the firmware's core and video engine load and clocks. The captured
+    // files do not change, so no process is working on video.
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/synthetic-780m");
+    let mut harness = app(
+        BackendChoice::Replay(fixture),
+        ThemeMode::Dark,
+        Config::default(),
+    );
+    write(&mut harness, "app_780m_dark");
+    show_video(&mut harness, 2);
+    write(&mut harness, "app_780m_video_dark");
+}
+
 #[test]
 #[ignore = "renders with wgpu; run with --ignored on a machine with a GPU"]
 fn app_window_x1carbon() {
@@ -357,7 +409,7 @@ fn screenshots() {
 
     let mut config = with_graphs();
     config.graphs.panel_width = Some(520.0);
-    // Both windows sample at the same time, so the minute is spent once.
+    // All three windows sample at the same time, so the two minutes are spent once.
     let mut windows: Vec<_> = [
         (ThemeMode::Dark, "sensor-status-dark"),
         (ThemeMode::Light, "sensor-status-light"),
@@ -374,11 +426,26 @@ fn screenshots() {
         (name, harness)
     })
     .collect();
-    std::thread::sleep(Duration::from_secs(62));
+    // The Video view with two minutes in its engine tiles and trends. The trends grow
+    // only while the view is drawn, so it is drawn every second.
+    let mut video = app_sized(
+        BackendChoice::Mock,
+        ThemeMode::Dark,
+        Config::default(),
+        egui::vec2(820.0, 520.0),
+        Duration::ZERO,
+    );
+    video.state_mut().set_view(MainView::Video);
+    for _ in 0..122 {
+        std::thread::sleep(Duration::from_secs(1));
+        video.run_steps(2);
+    }
     for (name, harness) in &mut windows {
         harness.run_steps(6);
         publish(harness, name);
     }
+    video.run_steps(6);
+    publish(&mut video, "video-dark");
 
     // Narrower, so that the Average column does not stretch across the empty space.
     let mut harness = app_sized(
@@ -422,6 +489,7 @@ fn app_window_helper_tab() {
             smart: true,
             gpu_pmu: true,
             gpu_clients: true,
+            video_libraries: true,
             notes: vec![
                 "The msr kernel module is not loaded, so core VIDs, power limits and package \
                  C-states are missing: sudo modprobe msr (kwinfo-helper install loads it at \

@@ -4,8 +4,12 @@
 use std::time::{Duration, Instant};
 
 use kwinfo_core::services::{ClientScanner, GpuClient};
+use kwinfo_core::video::libraries::Libraries;
 use kwinfo_core::{Channel, Device, SysRoot};
-use kwinfo_ipc::{Capabilities, DeviceEntry, PROTOCOL_VERSION, Request, Response, SampleEntry};
+use kwinfo_ipc::{
+    Capabilities, DeviceEntry, MAX_LIBRARY_PIDS, PROTOCOL_VERSION, ProcessLibraries, Request,
+    Response, SampleEntry,
+};
 use tracing::{debug, info};
 
 use crate::providers::{self, Provider, Sources};
@@ -24,8 +28,10 @@ struct Slot {
     scanned: Option<Instant>,
 }
 
-/// Every process's GPU clients, for [`Request::DrmClients`].
+/// Every process's GPU clients, for [`Request::DrmClients`], and their libraries, for
+/// [`Request::VideoLibraries`].
 struct Clients {
+    root: SysRoot,
     scanner: ClientScanner,
     /// Whether the last scan could read every process; `None` before the first.
     reads_all: Option<bool>,
@@ -56,6 +62,21 @@ impl Clients {
             self.read(now);
         }
         self.reads_all == Some(true)
+    }
+
+    /// The video libraries of the first [`MAX_LIBRARY_PIDS`] of `pids`; processes that
+    /// are gone are left out.
+    fn libraries(&self, pids: &[u32]) -> Vec<ProcessLibraries> {
+        pids.iter()
+            .take(MAX_LIBRARY_PIDS)
+            .filter_map(|&pid| {
+                let maps = std::fs::read_to_string(self.root.proc(format!("{pid}/maps"))).ok()?;
+                Some(ProcessLibraries {
+                    pid,
+                    libraries: Libraries::parse(&maps),
+                })
+            })
+            .collect()
     }
 }
 
@@ -92,7 +113,8 @@ impl Helper {
     /// Answers [`Request::DrmClients`] from the processes under `root`.
     pub fn with_gpu_clients(mut self, root: SysRoot) -> Self {
         self.clients = Some(Clients {
-            scanner: ClientScanner::new(root),
+            scanner: ClientScanner::new(root.clone()),
+            root,
             reads_all: None,
             last: None,
         });
@@ -140,6 +162,14 @@ impl Helper {
                 },
                 None => Response::Error {
                     message: "this helper does not read GPU clients".to_string(),
+                },
+            },
+            Request::VideoLibraries { pids } => match &self.clients {
+                Some(clients) => Response::VideoLibraries {
+                    libraries: clients.libraries(pids),
+                },
+                None => Response::Error {
+                    message: "this helper does not read processes".to_string(),
                 },
             },
         }
@@ -222,6 +252,8 @@ impl Helper {
         }
         if let Some(clients) = &mut self.clients {
             caps.gpu_clients = clients.reads_all(now);
+            // Reading another process's maps takes the same right as its descriptors.
+            caps.video_libraries = caps.gpu_clients;
             if !caps.gpu_clients {
                 caps.notes.push(GPU_CLIENTS_NOTE.to_string());
             }
@@ -351,7 +383,8 @@ mod tests {
         };
         assert!(caps.gpu_clients);
         assert!(caps.notes.is_empty(), "{:?}", caps.notes);
-        assert_eq!(caps.summary(), "per-service GPU use");
+        assert!(caps.video_libraries);
+        assert_eq!(caps.summary(), "per-service GPU use, video methods");
 
         let Response::DrmClients { clients } = helper.handle(&Request::DrmClients) else {
             panic!();
@@ -367,6 +400,34 @@ mod tests {
             panic!();
         };
         assert_eq!(again, clients, "repeated within 250 ms");
+    }
+
+    #[test]
+    fn video_libraries_come_from_the_maps_of_live_processes() {
+        let dir = tempfile::tempdir().unwrap();
+        let proc_dir = dir.path().join("proc/4242");
+        std::fs::create_dir_all(&proc_dir).unwrap();
+        std::fs::write(
+            proc_dir.join("maps"),
+            "7f1c4f000000-7f1c4f900000 r-xp 00000000 103:02 2107 \
+             /usr/lib/x86_64-linux-gnu/dri/radeonsi_drv_video.so\n",
+        )
+        .unwrap();
+        let mut helper = Helper::new(Vec::new()).with_gpu_clients(SysRoot::new(dir.path()));
+        let Response::VideoLibraries { libraries } = helper.handle(&Request::VideoLibraries {
+            pids: vec![4242, 4243],
+        }) else {
+            panic!();
+        };
+        assert_eq!(libraries.len(), 1, "4243 is gone");
+        assert_eq!(libraries[0].pid, 4242);
+        assert_eq!(libraries[0].libraries.va_drivers, ["radeonsi"]);
+
+        let mut plain = Helper::new(Vec::new());
+        assert!(matches!(
+            plain.handle(&Request::VideoLibraries { pids: vec![1] }),
+            Response::Error { .. }
+        ));
     }
 
     #[test]

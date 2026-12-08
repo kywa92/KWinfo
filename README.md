@@ -17,7 +17,10 @@ engine load); and sensors can be logged to CSV, watched with alerts, and shown i
 system tray. KWinfo ships as a `.deb`, an AppImage and a `kwinfo-cli` tarball. Milestone
 M7 adds a Services view (CPU, memory, GPU load and GPU memory per systemd service and
 desktop app) and laptop temperatures (firmware thermal zones, the ThinkPad EC), aimed at a
-ThinkPad X1 Carbon on Ubuntu 24.04 and an Intel server on Debian 13. See
+ThinkPad X1 Carbon on Ubuntu 24.04 and an Intel server on Debian 13. Milestone M8 adds a
+Video view: which apps decode, encode or transcode video, in software or with Quick Sync,
+VA-API and the like, on which GPU engines and at what load, with graphs, statistics and
+CSV logs, for Intel integrated graphics and AMD's Radeon 780M and its kin. See
 [PLAN.md](PLAN.md) for the full design and the milestone list.
 
 ## Installing
@@ -116,7 +119,8 @@ The row and toolbar icons are painted vector shapes rather than Phosphor glyphs:
   logged, a new file every day, and starting with KWinfo. Files have a UTC time and the
   seconds since the file began, then one column per sensor named
   `<device> / <sensor> [<unit>]`, in the sensor's base unit (°C, V, W, bytes); a new file
-  starts whenever the logged sensors change.
+  starts whenever the logged sensors change. Video work is logged next to it (see
+  [Video](#video)).
 - **Alerts.** Right-click a sensor → *Set alert…* for an upper and/or lower limit, in the
   unit shown. While the reading is past a limit its Current cell turns orange, the toolbar
   says so and, if asked, a desktop notification appears (Linux). An alert ends once the
@@ -158,6 +162,47 @@ GPU memory it uses.
 
 From a terminal, `kwinfo-cli services` prints the same table; `--sort memory` sorts it,
 and `--keys` adds the keys that `config.toml` uses for added services.
+
+## Video
+
+The Video entry of the switch shows the video work on the machine: every GPU's engines,
+and every app decoding, encoding or transcoding video, whether on the GPU or the CPU.
+
+![The Video view, dark theme](docs/screenshots/video-dark.png)
+
+- **Engines.** Each GPU's engine loads and clocks as small graphs of the last two minutes,
+  with the current reading, average and peak; click one for its full graph. On Intel
+  these come from the GPU's own counters through the helper: render, the video engines
+  (each one where there are two), video enhance, copy, and RC6. On AMD's APUs (Radeon
+  680M, 780M, 760M, 740M and newer) the firmware reports the graphics and video (VCN)
+  load and the video clocks to every user. Without either, the engines are the sum of
+  every app's use, once the helper lets KWinfo read every process.
+- **Apps.** Each process at work: what it does ("Transcode H.264 to HEVC", "Decode AV1"),
+  how (Quick Sync, VA-API, Vulkan Video, VDPAU, NVENC/NVDEC or Software), the GPU engines
+  it keeps busy and how busy, its video engine load and CPU share, how long it has been
+  at it, and a graph of its last two minutes. Hover a row for its methods per stage, its
+  averages and peaks, its service and its command line; right-click to add its service
+  to the sensors or to open a graph; Ctrl+F filters by process, app, method or codec.
+- **How KWinfo knows.** The GPU driver counts every process's engine time; the command
+  line says what ffmpeg (also Jellyfin's, Emby's and Plex's), GStreamer, HandBrake or a
+  codec tool was asked to do; the libraries a process loaded say which video API it set
+  up. Intel's video engines decode and encode, and the kernel counts both alike, as AMD's
+  newer video engines do, so the command line tells them apart. For other apps KWinfo
+  goes by what they usually do (players decode, recorders encode) and shows that in
+  italics. Reading other users' processes, such as a media server's, needs the helper.
+- **Ended sessions** list what stopped while KWinfo ran, with how long it lasted and its
+  average and peak video and CPU load.
+- **Sensors.** A Video Apps group in the sensor table counts the software and hardware
+  video processes and the CPU share of software video work, and an added service gets a
+  GPU Video Load row, all with graphs, logging, alerts and tray values.
+- **Logs.** While CSV logging runs, `kwinfo-video-<stamp>.csv` gets a row per working
+  process at every logged tick (method, codecs, engines, video load, CPU) and
+  `kwinfo-video-sessions-<stamp>.csv` a row per ended session (duration, averages, peaks,
+  command line), next to the sensor log. The Logging settings show both files.
+
+From a terminal, `kwinfo-cli video` watches for two seconds (`--duration 30s` for longer)
+and prints the engines, the processes at work and the ended sessions; `--json` prints the
+same as JSON.
 
 ## Settings
 
@@ -269,7 +314,9 @@ the synthetic i7-8700K fixture is compared with
 `UPDATE_EXPECT=1 cargo test -p kwinfo-core --test synthetic_8700k` and review the diff).
 The synthetic X1 Carbon fixture adds a laptop's thermal zones, the ThinkPad EC, a cgroup
 tree and GPU clients; `crates/kwinfo-core/tests/synthetic_x1carbon.rs` replays it with the
-services backend, as the window does.
+services backend, as the window does. The synthetic Radeon 780M fixture does the same for
+an AMD laptop's firmware engine loads, amdgpu sensors and video apps
+(`crates/kwinfo-core/tests/synthetic_780m.rs`).
 
 Linux-only code can be type-checked from macOS once the target is installed
 (`rustup target add x86_64-unknown-linux-gnu`):
@@ -294,9 +341,9 @@ cargo test -p kwinfo-app --test preview -- --ignored
 ```
 
 renders the whole window into `target/preview/*.png` for a quick look: both themes, the
-settings tabs, the context menu, the filter, the dialogs, the Services view and the
-replayed 8700K and X1 Carbon fixtures. Its `screenshots` test also writes the pictures in
-`docs/screenshots/`.
+settings tabs, the context menu, the filter, the dialogs, the Services and Video views
+and the replayed 8700K, X1 Carbon and Radeon 780M fixtures. Its `screenshots` test also
+writes the pictures in `docs/screenshots/` (it takes two minutes, to fill the graphs).
 
 ## Layout
 

@@ -1,0 +1,2 @@
+7f3a40000000-7f3a40200000 r-xp 00000000 103:02 3100 /usr/lib/x86_64-linux-gnu/libmutter-14.so.0.0.0
+7f3a40400000-7f3a40600000 r-xp 00000000 103:02 3101 /usr/lib/x86_64-linux-gnu/dri/radeonsi_dri.so

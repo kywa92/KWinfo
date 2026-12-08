@@ -279,6 +279,11 @@ impl Source for MockSource {
                     .filter(|(_, load)| *load > 0.0)
                     .collect();
                 engines.sort_by(|a, b| b.1.total_cmp(&a.1));
+                let video = engines
+                    .iter()
+                    .filter(|(label, _)| label.starts_with("Video"))
+                    .map(|e| e.1)
+                    .fold(0.0, f64::max);
                 let gpu_memory = fake.gpu_memory * MIB;
                 let breathing = 1.0 + 0.02 * (TAU * t / fake.period + phase).sin();
                 ServiceRow {
@@ -292,6 +297,7 @@ impl Source for MockSource {
                     memory: fake.memory.map(|mib| mib * MIB * breathing),
                     gpu: Some(engines.first().map_or(0.0, |e| e.1)),
                     gpu_engines: engines,
+                    video: Some(video),
                     gpu_memory: Some(gpu_memory),
                 }
             })
@@ -306,7 +312,10 @@ impl Source for MockSource {
                 taken_at: Some(std::time::Instant::now()),
             },
             gpu_memory: vec![(DeviceId::new(MOCK_GPU), Some(total_gpu_memory))],
+            // The mock GPU has engine rows of its own.
+            gpu_engines: Vec::new(),
             gpu_source: model::Source::Mock,
+            video: want.video.then(|| crate::video::mock::table(t)),
         }
     }
 }
@@ -321,7 +330,9 @@ mod tests {
         let first = source.collect(&Want {
             all: true,
             pinned: &[],
+            video: false,
         });
+        assert!(first.video.is_none());
         assert_eq!(first.table.rows.len(), 14);
         assert_eq!(first.table.gpu_scope, GpuScope::All);
         for row in &first.table.rows {
@@ -342,7 +353,9 @@ mod tests {
         let second = source.collect(&Want {
             all: false,
             pinned: &pinned,
+            video: true,
         });
+        assert_eq!(second.video.unwrap().rows.len(), 5);
         assert_eq!(second.table.rows.len(), 1);
         assert!(!second.table.complete);
     }
@@ -352,6 +365,7 @@ mod tests {
         let want = Want {
             all: true,
             pinned: &[],
+            video: false,
         };
         let (mut a, mut b) = (MockSource::new(), MockSource::new());
         for _ in 0..3 {

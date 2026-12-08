@@ -20,3 +20,4 @@ pub mod table;
 pub mod theme;
 mod toolbar;
 pub mod tray;
+pub mod video;

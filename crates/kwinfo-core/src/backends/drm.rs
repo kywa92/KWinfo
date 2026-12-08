@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use crate::model::{Category, Device};
 use crate::sysroot::{SysRoot, link_name, list_dir, read_hex};
 
-use super::pci::{PciNames, is_pci_address, marketing_name, vendor_short_name};
+use super::pci::{PciNames, amdgpu_name, is_pci_address, marketing_name, vendor_short_name};
 
 #[derive(Debug)]
 pub(crate) struct Gpu {
@@ -55,7 +55,8 @@ pub(crate) fn gpus(root: &SysRoot, names: &mut PciNames) -> Vec<Gpu> {
             let vendor = read_hex(&pci_dir.join("vendor")).unwrap_or(0);
             let device_id = read_hex(&pci_dir.join("device")).unwrap_or(0);
             let driver = link_name(&pci_dir.join("driver"));
-            let name = gpu_name(root, names, vendor, device_id);
+            let revision = read_hex(&pci_dir.join("revision")).unwrap_or(0);
+            let name = gpu_name(root, names, vendor, device_id, revision);
             let device = Device::new(
                 format!("drm:{address}"),
                 format!("GPU [#{index}]: {name}"),
@@ -73,9 +74,26 @@ pub(crate) fn gpus(root: &SysRoot, names: &mut PciNames) -> Vec<Gpu> {
         .collect()
 }
 
-/// "Intel UHD Graphics 630" from pci.ids, or "Intel Graphics [8086:3e92]" without it.
-fn gpu_name(root: &SysRoot, names: &mut PciNames, vendor: u32, device: u32) -> String {
+/// "Intel UHD Graphics 630" from pci.ids, "AMD Radeon 780M Graphics" from libdrm's list
+/// of AMD GPUs, or "Intel Graphics [8086:3e92]" without either.
+fn gpu_name(
+    root: &SysRoot,
+    names: &mut PciNames,
+    vendor: u32,
+    device: u32,
+    revision: u32,
+) -> String {
     let short = vendor_short_name(vendor);
+    let amd = (vendor == 0x1002)
+        .then(|| amdgpu_name(root, device, revision))
+        .flatten();
+    if let Some(name) = amd {
+        return if name.starts_with("AMD") {
+            name
+        } else {
+            format!("AMD {name}")
+        };
+    }
     match names.device_name(root, vendor, device) {
         Some(raw) => {
             let name = marketing_name(&raw);
@@ -94,7 +112,26 @@ fn gpu_name(root: &SysRoot, names: &mut PciNames, vendor: u32, device: u32) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backends::test_support::{fixture_copy, fixture_root};
+    use crate::backends::test_support::{
+        copy_of, fixture_copy, fixture_root, synthetic_780m, write,
+    };
+
+    #[test]
+    fn names_amd_gpus_by_revision_from_libdrm() {
+        let name = |root: &SysRoot| gpus(root, &mut PciNames::default())[0].device.label.clone();
+        let (_dir, root) = copy_of(&synthetic_780m());
+        assert_eq!(name(&root), "GPU [#0]: AMD Radeon 780M Graphics");
+        // The same chip with fewer compute units.
+        write(
+            &root,
+            "sys/devices/pci0000:00/0000:00:08.1/0000:c4:00.0/revision",
+            "0xc5\n",
+        );
+        assert_eq!(name(&root), "GPU [#0]: AMD Radeon 740M Graphics");
+        // Without libdrm's list, pci.ids names the chip.
+        std::fs::remove_file(root.path("usr/share/libdrm/amdgpu.ids")).unwrap();
+        assert_eq!(name(&root), "GPU [#0]: AMD Phoenix1");
+    }
 
     #[test]
     fn lists_the_igpu_with_its_marketing_name() {

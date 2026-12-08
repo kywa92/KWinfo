@@ -100,6 +100,10 @@ pub(crate) fn is_tracked(rel: &Path) -> bool {
         .unwrap_or_default();
     matches!(parent, "statistics" | "thermal_throttle")
         || matches!(name, "stat" | "scaling_cur_freq" | "operstate" | "carrier")
+        || matches!(
+            name,
+            "gpu_busy_percent" | "vcn_busy_percent" | "gpu_metrics"
+        )
         || name.ends_with("_freq_mhz")
         || hwmon::is_reading_attribute(name)
 }
@@ -566,7 +570,7 @@ mod tests {
         assert!(is_recording(&out));
 
         let set = BackendSet::build(BackendChoice::Replay(out.clone()));
-        assert_eq!(set.backends.len(), 9, "the player and the eight backends");
+        assert_eq!(set.backends.len(), 10, "the player and the nine backends");
         assert!(
             set.notes
                 .iter()

@@ -1,6 +1,6 @@
 //! Runs the `kwinfo-cli` binary against the synthetic fixtures: `list --replay` and a
-//! `snapshot` round trip, as a user would on the 8700K, and `services --replay` and
-//! `list --replay` of the X1 Carbon.
+//! `snapshot` round trip, as a user would on the 8700K, `services --replay` and
+//! `list --replay` of the X1 Carbon, and `video` of the mock and the Radeon 780M laptop.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -11,6 +11,10 @@ fn fixture() -> PathBuf {
 
 fn laptop() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/synthetic-x1carbon")
+}
+
+fn amd_laptop() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/synthetic-780m")
 }
 
 fn cli(args: &[&str]) -> Output {
@@ -85,11 +89,18 @@ fn list_shows_the_laptops_temperatures_and_gpu_memory() {
             "Lenovo ThinkPad X1 Carbon Gen 11 (ThinkPad EC)",
             "Memory",
             "GPU [#0]: Intel Iris Xe Graphics",
+            "Video Apps",
             "ACPI Thermal Zone",
             "Intel Wi-Fi",
             "Thermal Zones",
         ]
     );
+    // The capture has processes, so their video work is looked for: there is none.
+    let hardware = out
+        .lines()
+        .find(|l| l.trim_start().starts_with("Hardware Video Processes"))
+        .unwrap_or_else(|| panic!("no Hardware Video Processes row: {out}"));
+    assert!(hardware.contains(" 0 "), "{hardware}");
     let gpu_memory = out
         .lines()
         .find(|l| l.trim_start().starts_with("GPU Memory Used"))
@@ -126,6 +137,112 @@ fn services_lists_the_laptops_units_by_memory() {
     let out = stdout(&cli(&["services", "--replay", fixture().to_str().unwrap()]));
     assert!(out.contains("no cgroup v2 hierarchy"), "{out}");
     assert!(out.contains("No services found."), "{out}");
+}
+
+#[test]
+fn video_shows_the_engines_the_work_and_the_ended_sessions() {
+    let out = stdout(&cli(&["video", "--mock", "--duration", "0s"]));
+    assert!(out.starts_with("GPU [#0]: Mock Graphics 630\n"), "{out}");
+    assert!(out.contains("\n  GPU Video Engine Load "), "{out}");
+    assert!(!out.contains("GPU Temperature"), "only engines: {out}");
+    let line = |start: &str| {
+        out.lines()
+            .find(|l| l.trim_start().starts_with(start))
+            .unwrap_or_else(|| panic!("no {start} line: {out}"))
+    };
+    let jellyfin = line("ffmpeg (jellyfin)");
+    for part in [
+        " 2841 ",
+        " jellyfin ",
+        " Transcode ",
+        " Quick Sync ",
+        " H.264 → HEVC ",
+        " Video ",
+    ] {
+        assert!(jellyfin.contains(part), "{part}: {jellyfin}");
+    }
+    let handbrake = line("HandBrakeCLI (Terminal)");
+    assert!(handbrake.contains(" Software "), "{handbrake}");
+    assert!(handbrake.contains(" → HEVC "), "{handbrake}");
+    assert!(line("obs (OBS Studio)").contains(" idle "));
+    assert!(line("Media decoder").contains(" Decode* "), "a guess");
+    assert!(out.contains("2 on a GPU · 2 on the CPU, using "), "{out}");
+    assert!(line("Ended  ").ends_with("CPU peak"), "the header: {out}");
+    assert!(line("55 min ago").contains("totem (Videos)"), "{out}");
+
+    // The Radeon 780M laptop: its engines, and no work, since a capture's counters
+    // stand still.
+    let out = stdout(&cli(&[
+        "video",
+        "--replay",
+        amd_laptop().to_str().unwrap(),
+        "--duration",
+        "0s",
+    ]));
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[0], "GPU [#0]: AMD Radeon 780M Graphics", "{out}");
+    let engines: Vec<&str> = lines[2..7]
+        .iter()
+        .map(|l| l.split("  ").find(|s| !s.is_empty()).unwrap())
+        .collect();
+    assert_eq!(
+        engines,
+        [
+            "GPU Clock",
+            "GPU Core Load",
+            "GPU Video Engine Load",
+            "GPU Video Clock",
+            "GPU Video Decode Clock",
+        ]
+    );
+    assert!(lines[4].contains("18.0 %"), "{out}");
+    assert!(
+        out.contains("No process is decoding, encoding or transcoding video."),
+        "{out}"
+    );
+}
+
+#[test]
+fn video_json_has_everything_the_tables_show() {
+    let out = stdout(&cli(&["video", "--mock", "--duration", "0s", "--json"]));
+    let value: serde_json::Value = serde_json::from_str(&out).expect("JSON");
+    let gpu = &value["gpus"][0];
+    assert_eq!(gpu["name"], "GPU [#0]: Mock Graphics 630");
+    let keys: Vec<&str> = gpu["engines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "gt0.act_freq",
+            "pmu.render",
+            "pmu.video",
+            "pmu.video_enhance"
+        ]
+    );
+    assert_eq!(gpu["engines"][2]["unit"], "%");
+    assert!(gpu["engines"][2]["peak"].as_f64().unwrap() > 0.0);
+
+    let processes = value["processes"].as_array().unwrap();
+    assert_eq!(processes.len(), 5);
+    let jellyfin = processes.iter().find(|p| p["pid"] == 2841).unwrap();
+    assert_eq!(jellyfin["method"], "Quick Sync");
+    assert_eq!(jellyfin["operation"], "Transcode");
+    assert_eq!(jellyfin["service"], "system:jellyfin.service");
+    assert_eq!(jellyfin["engines"][0]["engine"], "Video");
+    assert!(jellyfin["video_load"].as_f64().unwrap() > 0.0);
+    assert!(jellyfin["command"].as_str().unwrap().contains("hevc_qsv"));
+    assert_eq!(processes[4]["process"], "obs", "idle last");
+    assert_eq!(processes[4]["idle"], true);
+
+    assert_eq!(value["ended_sessions"].as_array().unwrap().len(), 3);
+    assert_eq!(value["ended_sessions"][0]["duration_seconds"], 47 * 60);
+    assert_eq!(value["totals"]["hardware_processes"], 2);
+    assert_eq!(value["totals"]["software_processes"], 2);
+    assert_eq!(value["gpu_scope"], "all");
 }
 
 #[test]

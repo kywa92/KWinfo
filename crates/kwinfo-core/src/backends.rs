@@ -4,6 +4,7 @@
 //! every OS and are unit-tested on macOS against the fixture trees in `tests/fixtures/`.
 //! Only the pieces that need the live system (the libsensors overlay) are Linux-only.
 
+pub mod amd_gpu;
 pub mod block;
 pub mod cpu;
 mod dmi;
@@ -21,7 +22,7 @@ mod util;
 
 use std::path::PathBuf;
 
-pub(crate) use pci::{PCI_IDS_PATHS, is_pci_address};
+pub(crate) use pci::{AMDGPU_IDS_PATH, PCI_IDS_PATHS, is_pci_address};
 
 /// What the privileged helper (`kwinfo-helper`) shares with the backends here, so that
 /// its rows join the same devices: the CPU packages (`cpu:<package>`) and their
@@ -159,6 +160,7 @@ pub fn linux_backends(
         Box::new(thermal::ThermalBackend::new(root.clone())),
         Box::new(cpu::CpuBackend::new(root.clone())),
         Box::new(intel_gpu::IntelGpuBackend::new(root.clone())),
+        Box::new(amd_gpu::AmdGpuBackend::new(root.clone())),
         Box::new(memory::MemoryBackend::new(root.clone())),
         Box::new(block::BlockBackend::new(root.clone())),
         Box::new(network::NetworkBackend::new(root.clone())),
@@ -209,6 +211,25 @@ pub(crate) mod test_support {
 
     pub fn x1carbon_root() -> SysRoot {
         SysRoot::new(synthetic_x1carbon())
+    }
+
+    /// `tests/fixtures/synthetic-780m`: an AMD laptop whose Radeon 780M decodes and
+    /// encodes video for three apps.
+    pub fn synthetic_780m() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/synthetic-780m")
+    }
+
+    pub fn amd780m_root() -> SysRoot {
+        SysRoot::new(synthetic_780m())
+    }
+
+    /// Enumerates (if needed) and samples a backend once: every value by channel.
+    pub fn sample_values(
+        backend: &mut dyn Backend,
+    ) -> std::collections::HashMap<ChannelId, Option<f64>> {
+        let mut samples = Vec::new();
+        backend.sample(&mut samples).expect("sampling succeeds");
+        sample_map(&samples)
     }
 
     /// A private, writable copy of the synthetic fixture, with symlinks preserved, for

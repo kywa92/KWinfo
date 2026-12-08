@@ -130,14 +130,15 @@
   <p class="eyebrow">KWinfo</p>
   <h1>Work log</h1>
   <p class="lede">What has been built so far, how it was checked, and what still needs a real
-  machine. Updated 8 December 2026, with a library update after milestone M7.</p>
+  machine. Updated 8 December 2026: milestone M8 is built, checked and committed, but not
+  pushed yet.</p>
 </header>
 
 <section class="cards" aria-label="At a glance">
   <div class="card">
     <span class="label">Built</span>
-    <strong>Milestones M0 to M7</strong>
-    <span>From the first window to per-service usage</span>
+    <strong>Milestones M0 to M8</strong>
+    <span>From the first window to video work; M8 is not pushed yet</span>
   </div>
   <div class="card warn">
     <span class="label">GitHub checks</span>
@@ -147,7 +148,7 @@
   </div>
   <div class="card">
     <span class="label">Next</span>
-    <strong>Try M7 on the laptop and the server</strong>
+    <strong>Try M7 and M8 on the laptop and the server</strong>
     <span>ThinkPad X1 Carbon on Ubuntu 24.04, server on Debian 13</span>
   </div>
   <div class="card warn">
@@ -162,8 +163,108 @@
   </div>
 </section>
 
-<h2>Latest: a library update</h2>
-<p class="meta">8 December 2026 &middot; committed on its own, not pushed yet</p>
+<h2>Latest: video work (M8)</h2>
+<p class="meta">7 and 8 December 2026 &middot; committed on <code>claude/m8-video</code>, not pushed yet</p>
+<p>The goal for M8: detailed logging, graphs and statistics for every video engine at
+work. That covers video work done in software on the processor, AMD's Radeon integrated
+graphics (the Radeon 780M is the model), and Intel's integrated graphics with Quick Sync,
+plus which apps use which video method and engine, and how much.</p>
+
+<h3>What you get</h3>
+<ul>
+  <li><strong>A Video view.</strong> A third entry, <em>Video</em>, joins the switch at the
+    top of the window. It shows:
+    <ul>
+      <li><strong>the video engines</strong> of each graphics chip, as small live graphs
+        of the last two minutes with the average and the peak (click one for its full
+        graph);</li>
+      <li><strong>every app working on video:</strong> what it does ("Transcode H.264 to
+        HEVC", "Decode AV1"), how (Quick Sync, VA-API, Vulkan Video or in software),
+        which engines it keeps busy and how busy, its share of the processor, how long it
+        has been at it, and a small graph of its last two minutes;</li>
+      <li><strong>sessions that ended</strong> while KWinfo ran, with how long each lasted
+        and its average and peak load.</li>
+    </ul>
+    Hover an app for every detail, including its command line; right-click it to add its
+    service to the sensors or to open a graph.</li>
+  <li><strong>Video in the sensor list.</strong> A Video Apps group counts the apps doing
+    video in software and on the graphics chip, and the processor share of the software
+    work. Like any sensor, these can be graphed, logged, watched with alerts and shown in
+    the tray. A service added to the sensors gets a GPU Video Load row.</li>
+  <li><strong>Video logs.</strong> While CSV logging runs, KWinfo writes two more files:
+    one row per app at work at every logged moment, and one row per finished session
+    with its averages, peaks and command line.</li>
+  <li><strong>AMD Radeon integrated graphics.</strong> KWinfo reads the graphics and video
+    load and the video clocks that the chip's firmware reports, without administrator
+    rights. It names the chip properly ("AMD Radeon 780M Graphics" rather than
+    "Phoenix1") and gives its temperature, voltage and power sensors readable names.</li>
+  <li><strong>Intel's two video engines.</strong> Newer Intel laptop chips have two. With
+    the helper, each gets its own row next to their average.</li>
+  <li><strong><code>kwinfo-cli video</code></strong> prints the same in a terminal, or as
+    JSON.</li>
+</ul>
+
+<h3>How KWinfo knows</h3>
+<ul>
+  <li>The graphics driver counts how long each program keeps each engine busy.</li>
+  <li>The command line of ffmpeg (also inside Jellyfin, Emby and Plex), GStreamer,
+    HandBrake and similar tools says what they were asked to do.</li>
+  <li>The libraries a program loaded show which video method it set up, such as Intel's
+    Quick Sync runtime or a VA-API driver.</li>
+  <li>Intel's video engines both decode and encode, and Linux counts the two the same
+    way; so do AMD's newer ones. When the command line doesn't say which, KWinfo goes by
+    what the app usually does (players decode, recorders encode) and shows that guess in
+    italics.</li>
+  <li>Reading other users' programs, such as a media server's, needs the helper.</li>
+</ul>
+
+<h3>Try it</h3>
+<p>On the Mac, with made-up video work (then click <em>Video</em> at the top):</p>
+<pre><code>cargo run -p kwinfo-app -- --mock</code></pre>
+<p>The made-up Radeon 780M laptop:</p>
+<pre><code>cargo run -p kwinfo-app -- --replay tests/fixtures/synthetic-780m</code></pre>
+<p>On the laptop or the server, while a video plays or ffmpeg transcodes:</p>
+<pre><code>kwinfo-cli video --duration 30s</code></pre>
+
+<h3>How it was checked</h3>
+<ul>
+  <li>All 326 automatic tests pass, as do the format, lint, licence and manual page checks,
+    including the lint of the Linux build.</li>
+  <li>A made-up laptop with a Ryzen 7 7840U and a Radeon 780M runs through the real code,
+    with mpv, OBS and HandBrake at work.</li>
+  <li>The Video view was checked in pictures: dark and light, its hover details, and the
+    780M. The first pictures showed both tables too wide for the window; that was
+    fixed.</li>
+  <li>The sensor table's reference pictures were redrawn. The made-up GPU has one more
+    engine, which changes the made-up readings; only numbers changed.</li>
+</ul>
+
+<h3>Still needs the real machines</h3>
+<ul>
+  <li>Real Intel numbers while a video plays and while ffmpeg transcodes with Quick Sync,
+    compared with <code>intel_gpu_top</code>.</li>
+  <li>The helper's new work (the libraries of other users' programs, and each video engine
+    on its own) inside its locked-down system service.</li>
+  <li>Real Jellyfin, Plex, OBS and HandBrake processes.</li>
+  <li>Any real AMD computer. There is none to test on, so the Radeon support rests on the
+    made-up laptop and on the kernel's source code.</li>
+</ul>
+
+<h3>Good to know</h3>
+<ul>
+  <li>On AMD's Ryzen laptops, "Package Power (PPT)" is the whole chip's power, processor
+    included.</li>
+  <li>Ubuntu 24.04's Linux 6.8 is too old for AMD's video load file; KWinfo reads the
+    firmware's metrics table instead.</li>
+  <li>Intel's newer <code>xe</code> driver wakes the graphics chip whenever its
+    per-program figures are read. The X1 Carbon and the server use the older
+    <code>i915</code> driver, so this only matters later.</li>
+  <li>The helper's security notes were corrected. With its rights it could read other
+    programs' memory; it never does.</li>
+</ul>
+
+<h2>A library update after M7</h2>
+<p class="meta">8 December 2026 &middot; c7fb96c, committed on its own, not pushed yet</p>
 <p>After M7 reached <code>main</code>, one of GitHub's checks failed: two security
 advisories were published against <code>serde_json</code>, the library KWinfo uses to
 read and write JSON. One lets specially crafted input overflow a program's stack; the
@@ -338,9 +439,10 @@ kwinfo-cli report</code></pre>
 <h2>What's next</h2>
 <ol>
   <li>Push the <code>serde_json</code> update to <code>main</code>, so GitHub's checks pass
-    again. It waits for approval.</li>
+    again, and then M8. Each push waits for approval.</li>
   <li>Install KWinfo on the X1 Carbon and the Debian server, run the commands under
-    <em>Try it</em>, and keep the <code>kwinfo-cli report</code> file from each.</li>
+    <em>Try it</em> for M7 and M8, and keep the <code>kwinfo-cli report</code> file from
+    each.</li>
   <li>Test on the i7-8700K, fix what that turns up, then tag v0.1.0.</li>
 </ol>
 <p>Open question: is the Debian server the i7-8700K machine?</p>

@@ -48,6 +48,28 @@ The counters do not move, so a replay shows CPU and GPU load as zero; tests that
 load copy the fixture and change `cpu.stat` and the fdinfo engine times between two
 readings.
 
+## `synthetic-780m/`
+
+Hand-built for milestone M8: a laptop with an AMD Ryzen 7 7840U and its Radeon 780M
+(Phoenix: RDNA 3 graphics, VCN 4 video engines) and one desktop user. It models what
+`amdgpu` shows of the GPU's engines and sensors, and four processes using the GPU, some of
+them for video. Like the X1 Carbon, it is not a capture.
+
+| Part | What the fixture contains |
+|---|---|
+| CPU | `/proc/cpuinfo` for the 7840U, 16 threads (the model name with the double space the CPU reports), and `k10temp` (`hwmon0`): Tctl. No `/proc/stat`, topology or cpufreq, so no clock or usage rows |
+| Memory | `/proc/meminfo`: 32 GB less what the firmware and the GPU keep, a 4 GB swap file |
+| iGPU | `card1` and `renderD128` at `0000:c4:00.0` (1002:15bf, revision c4, `amdgpu`): `gpu_busy_percent` (31) and `vcn_busy_percent` (18), a version 2.1 `gpu_metrics` table as APUs have (GFX temperature, GFX and media activity, socket power, average clocks; the current clocks not filled), and `ip_discovery` for GC 11.0.1 and VCN (`UVD`) 4.0.2 |
+| `amdgpu` hwmon | `hwmon1`: edge temperature, vddgfx and vddnb, PPT (average and input), sclk |
+| Names | `usr/share/libdrm/amdgpu.ids`: libdrm's lines for device 15BF (libdrm is MIT licensed), which tell the 780M, 760M and 740M apart by PCI revision; a `pci.ids` excerpt that knows the chip only as Phoenix1; `/etc/passwd` with the user `sam` (1000); `.desktop` files for mpv, HandBrake and OBS Studio (a Flatpak) |
+| cgroups | A cgroup v2 tree: NetworkManager, the GNOME Shell, and the three apps under `sam`'s `app.slice` |
+| Processes | `/proc/<pid>` with `cgroup`, `cmdline`, `stat`, `status`, `maps`, an `fd` link to `/dev/dri/renderD128` and amdgpu fdinfo each: gnome-shell (gfx time only), mpv playing with `--hwdec=vaapi` (gfx and `enc` time, Mesa's `radeonsi_drv_video.so` mapped), OBS (gfx and `enc` time, VA-API), and HandBrake (`libx265` mapped, a little gfx time) |
+
+amdgpu's VCN 4 counts decoding and encoding together as `enc`. The counters do not
+move, so a replay shows the firmware's GPU and video engine load but no process working
+on video; the tests that need video work copy the fixture and advance the fdinfo engine
+times and the processes' CPU time between two readings.
+
 ## `8700k-z370/` (to be captured)
 
 The real i7-8700K machine, captured with `kwinfo-cli snapshot`. On that machine, as the

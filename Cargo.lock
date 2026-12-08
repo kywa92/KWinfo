@@ -2155,6 +2155,7 @@ dependencies = [
  "kwinfo-core",
  "kwinfo-diag",
  "kwinfo-ipc",
+ "serde_json",
  "tempfile",
 ]
 

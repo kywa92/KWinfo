@@ -349,7 +349,7 @@ fn header_cell(
 }
 
 /// A small triangle: pointing down for largest (or Z) first.
-fn sort_marker(ui: &mut Ui, descending: bool, color: Color32) {
+pub(crate) fn sort_marker(ui: &mut Ui, descending: bool, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(vec2(10.0, HEADER_HEIGHT), Sense::hover());
     let c = rect.center();
     let points = if descending {
@@ -518,6 +518,7 @@ mod tests {
             memory,
             gpu: None,
             gpu_engines: Vec::new(),
+            video: None,
             gpu_memory: None,
         }
     }

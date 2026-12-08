@@ -9,7 +9,7 @@
 mod backend;
 pub mod gpu_clients;
 mod live;
-mod mock;
+pub(crate) mod mock;
 pub mod names;
 pub mod units;
 
@@ -19,12 +19,16 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-pub use backend::{GPU_MEMORY_KEY, ServicesBackend, ServicesHandle};
+pub use backend::{
+    ENGINE_KEY_PREFIX, GPU_MEMORY_KEY, ServicesBackend, ServicesHandle, VIDEO_DEVICE, VIDEO_ROWS,
+    engine_row_label,
+};
 pub use gpu_clients::{ClientScanner, EngineCounter, GpuClient, ScanResult};
 
 use crate::backends::BackendChoice;
 use crate::model::{ChannelId, DeviceId, Kind};
 use crate::sysroot::{SysRoot, natural_cmp};
+use crate::video::libraries::Libraries;
 
 /// What a service row stands for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -117,6 +121,9 @@ pub struct ServiceRow {
     pub gpu: Option<f64>,
     /// Every engine class the service used, with its load, busiest first.
     pub gpu_engines: Vec<(String, f64)>,
+    /// Load of the busiest video engine class (Video, Video Enhance, Video Decode, Video
+    /// Encode, JPEG), in percent; `None` without GPU client data.
+    pub video: Option<f64>,
     /// Resident GPU memory in bytes; `None` when the kernel does not report it.
     pub gpu_memory: Option<f64>,
 }
@@ -240,17 +247,34 @@ pub trait GpuClientSource: Send {
     /// The clients as of the latest sampler tick; `None` when the source has none right
     /// now (the helper is not running, or too old to ask).
     fn clients(&mut self) -> Option<ClientReading>;
+
+    /// What the libraries of `pids` say about their video work, for processes KWinfo
+    /// may not read itself (other users'). `None` when the source cannot read them; a
+    /// process missing from the answer has exited.
+    fn libraries(&mut self, pids: &[u32]) -> Option<Vec<(u32, Libraries)>> {
+        let _ = pids;
+        None
+    }
+
+    /// Whether the source reads the engine counters of `driver`'s GPUs itself (the
+    /// helper's i915 PMU rows), which engine rows summed from the clients would repeat.
+    fn engine_counters(&self, driver: &str) -> bool {
+        let _ = driver;
+        false
+    }
 }
 
 /// The metrics of a pinned service, as channel keys and row labels.
-pub const PINNED_ROWS: [(&str, &str); 4] = [
+pub const PINNED_ROWS: [(&str, &str); 5] = [
     ("cpu", "CPU Usage"),
     ("memory", "Memory Used"),
     ("gpu", "GPU Load"),
+    ("video", "GPU Video Load"),
     ("gpu_memory", "GPU Memory Used"),
 ];
 
-/// What a metric of [`PINNED_ROWS`] measures: a share (CPU, GPU) or an amount of memory.
+/// What a metric of [`PINNED_ROWS`] measures: a share (CPU, GPU, video engines) or an
+/// amount of memory.
 pub fn metric_kind(metric: &str) -> Kind {
     if metric.ends_with("memory") {
         Kind::Capacity

@@ -1,6 +1,7 @@
 //! CSV logging in the UI (PLAN.md section 2, item 9): the toolbar's Logging button,
 //! Settings → Logging, and keeping the sampler's logger in step with the settings. The
-//! logging itself runs on the sampler thread (`kwinfo_core::logging`).
+//! logging itself runs on the sampler thread (`kwinfo_core::logging`), and so does the
+//! log of video work that goes with it (`kwinfo_core::video::log`, section 3.9).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -9,6 +10,7 @@ use std::time::Duration;
 use egui::{ComboBox, RichText, TextEdit, Ui, pos2};
 use kwinfo_core::config::{LOG_INTERVAL_CHOICES_MS, LogSensors, default_log_folder};
 use kwinfo_core::logging::{LogSelection, LogSpec};
+use kwinfo_core::video::log::{VideoLogSpec, VideoLogStatus};
 use kwinfo_diag::action;
 
 use crate::app::KwinfoApp;
@@ -53,6 +55,14 @@ impl KwinfoApp {
         let wanted = self.logging_on.then(|| self.log_spec());
         if wanted != self.sent_log_spec {
             self.sampler.set_logging(wanted.clone());
+            // Video work goes to files of its own next to the sensor log; the services
+            // backend keeps them while only the sensors change.
+            self.services
+                .set_video_log(wanted.as_ref().map(|spec| VideoLogSpec {
+                    folder: spec.folder.clone(),
+                    interval: spec.interval,
+                    rotate_daily: spec.rotate_daily,
+                }));
             self.sent_log_spec = wanted;
         }
     }
@@ -98,14 +108,16 @@ impl KwinfoApp {
                 .path
                 .as_ref()
                 .map_or_else(|| "starting…".to_string(), |p| p.display().to_string());
-            (
-                "Stop logging",
-                format!("Logging to {file} ({} rows). Click to stop.", status.rows),
-            )
+            let mut hover = format!("Logging to {file} ({} rows).", status.rows);
+            if let Some(video) = video_log_line(&self.services.video_log_status()) {
+                hover.push_str(&format!(" {video}."));
+            }
+            hover.push_str(" Click to stop.");
+            ("Stop logging", hover)
         } else {
             (
                 "Start logging",
-                "Log the sensors to a CSV file (Settings → Logging)".to_string(),
+                "Log the sensors to a CSV file (Settings > Logging)".to_string(),
             )
         };
         let response = icons::button(ui, Icon::Document, None, name).on_hover_text(hover);
@@ -256,6 +268,9 @@ impl KwinfoApp {
             _ => "Not logging.".to_string(),
         };
         ui.label(RichText::new(state).small().color(tokens.text_secondary));
+        if let Some(video) = video_log_line(&self.services.video_log_status()) {
+            ui.label(RichText::new(video).small().color(tokens.text_secondary));
+        }
         ui.label(
             RichText::new(
                 "One column per sensor, in its base unit (°C, V, W, bytes), with a UTC time \
@@ -265,12 +280,68 @@ impl KwinfoApp {
             .small()
             .color(tokens.text_secondary),
         );
+        ui.label(
+            RichText::new(
+                "Video work goes to files of its own in the same folder: \
+                 kwinfo-video-<time>.csv has a row for every process decoding, encoding or \
+                 transcoding at every logged reading (method, codecs, engines, GPU and CPU \
+                 use), and kwinfo-video-sessions-<time>.csv a row for every session that \
+                 ended, with its averages, peaks and command line.",
+            )
+            .small()
+            .color(tokens.text_secondary),
+        );
     }
+}
+
+/// "Video work: kwinfo-video-….csv (12 rows), 2 ended sessions", once there is any.
+fn video_log_line(status: &VideoLogStatus) -> Option<String> {
+    if let Some(error) = &status.error {
+        return Some(format!("Video logging stopped: {error}"));
+    }
+    let name = |path: &std::path::Path| {
+        path.file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+    };
+    let mut parts = Vec::new();
+    if let Some(path) = &status.activity_path {
+        parts.push(format!("{} ({} rows)", name(path), status.rows));
+    }
+    if let Some(path) = &status.sessions_path {
+        parts.push(format!(
+            "{} ({} ended sessions)",
+            name(path),
+            status.sessions
+        ));
+    }
+    (!parts.is_empty()).then(|| format!("Video work: {}", parts.join(", ")))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_video_log_line_names_its_files() {
+        assert_eq!(video_log_line(&VideoLogStatus::default()), None);
+        let status = VideoLogStatus {
+            active: true,
+            activity_path: Some(PathBuf::from("/logs/kwinfo-video-20261020-140305.csv")),
+            sessions_path: Some(PathBuf::from(
+                "/logs/kwinfo-video-sessions-20261020-141000.csv",
+            )),
+            rows: 12,
+            sessions: 2,
+            error: None,
+        };
+        assert_eq!(
+            video_log_line(&status).as_deref(),
+            Some(
+                "Video work: kwinfo-video-20261020-140305.csv (12 rows), \
+                 kwinfo-video-sessions-20261020-141000.csv (2 ended sessions)"
+            )
+        );
+    }
 
     #[test]
     fn intervals_have_short_names() {

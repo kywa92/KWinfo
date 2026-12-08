@@ -1,8 +1,8 @@
 //! Runs every Linux backend and the services backend against
 //! `tests/fixtures/synthetic-x1carbon` through the real sampler, as the application does,
 //! and checks what a ThinkPad X1 Carbon Gen 11 shows: CPU temperatures from `coretemp`,
-//! the ThinkPad EC, the firmware's thermal zones, memory, the integrated GPU's memory, and
-//! a pinned service.
+//! the ThinkPad EC, the firmware's thermal zones, memory, the integrated GPU's memory and
+//! engine load from its clients, the Video Apps group, and a pinned service.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -53,6 +53,7 @@ fn current(snapshot: &Snapshot, device: &str, key: &str) -> Option<f64> {
 fn the_laptop_shows_every_temperature_once_and_its_gpu_memory() {
     let (snapshot, handle) = replay(&["system:jellyfin.service"], |s| {
         current(s, "drm:0000:00:02.0", services::GPU_MEMORY_KEY).is_some()
+            && current(s, "drm:0000:00:02.0", "clients.video").is_some()
     });
     let groups: Vec<(Category, &str)> = snapshot
         .devices
@@ -69,6 +70,7 @@ fn the_laptop_shows_every_temperature_once_and_its_gpu_memory() {
             ),
             (Category::Memory, "Memory"),
             (Category::Gpu, "GPU [#0]: Intel Iris Xe Graphics"),
+            (Category::Video, "Video Apps"),
             (Category::Other, "ACPI Thermal Zone"),
             (Category::Other, "Intel Wi-Fi"),
             (Category::Other, "Thermal Zones"),
@@ -81,7 +83,7 @@ fn the_laptop_shows_every_temperature_once_and_its_gpu_memory() {
     let cpu = &snapshot.devices[0];
     assert_eq!(cpu.channels[0].channel.label, "CPU Package");
     assert_eq!(cpu.channels[0].stats.current(), Some(53.0));
-    let zones: Vec<&str> = snapshot.devices[6]
+    let zones: Vec<&str> = snapshot.devices[7]
         .channels
         .iter()
         .map(|c| c.channel.label.as_str())
@@ -100,6 +102,37 @@ fn the_laptop_shows_every_temperature_once_and_its_gpu_memory() {
     // Every process's GPU buffers, as the fixture's GPU clients hold them.
     let gpu_memory = current(&snapshot, "drm:0000:00:02.0", services::GPU_MEMORY_KEY);
     assert_eq!(gpu_memory, Some(626.0 * 1024.0 * 1024.0));
+
+    // Without the helper's counters, engine load comes from all the clients together;
+    // a captured tree's counters do not move.
+    let gpu = &snapshot.devices[3];
+    let engines: Vec<(&str, &str)> = gpu
+        .channels
+        .iter()
+        .filter(|c| c.channel.id.key().starts_with(services::ENGINE_KEY_PREFIX))
+        .filter(|c| c.channel.id.key() != services::GPU_MEMORY_KEY)
+        .map(|c| (c.channel.id.key(), c.channel.label.as_str()))
+        .collect();
+    assert_eq!(
+        engines,
+        [
+            ("clients.render", "GPU Core Load"),
+            ("clients.video", "GPU Video Engine Load"),
+            ("clients.video-enhance", "GPU Video Enhance Load"),
+            ("clients.copy", "GPU Copy Engine Load"),
+        ]
+    );
+    assert_eq!(
+        current(&snapshot, "drm:0000:00:02.0", "clients.video"),
+        Some(0.0)
+    );
+
+    // Nothing in the capture decodes or encodes.
+    assert_eq!(
+        current(&snapshot, services::VIDEO_DEVICE, "hardware.processes"),
+        Some(0.0)
+    );
+    assert!(handle.video_table().rows.is_empty());
 
     // The pinned service, with its memory and GPU memory; CPU and GPU load need two
     // readings of counters that move, which a captured tree's do not.

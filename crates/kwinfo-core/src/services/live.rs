@@ -1,18 +1,23 @@
 //! The services of the running system, or of a captured tree: units from the cgroup v2
 //! tree, GPU clients from `/proc` or from the privileged helper (PLAN.md section 3.8).
+//! The video tracker (section 3.9) runs here too, on the same GPU clients.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::backend::{Collected, Source, Want};
-use super::gpu_clients::{ClientScanner, EngineCounter, GpuClient, engine_label};
+use super::backend::{Collected, EngineLoads, Source, Want};
+use super::gpu_clients::{
+    ClientScanner, EngineCounter, GpuClient, engine_label, engine_order, is_video_engine,
+};
 use super::names::{Namer, unit_name};
-use super::units::{self, UnitCgroup, cpu_usage_usec, memory_current, parse_key};
+use super::units::{self, UnitCgroup, cpu_usage_usec, memory_current, parse_key, process_cgroup};
 use super::{ClientReading, GpuClientSource, GpuScope, ServiceKind, ServiceRow, ServiceTable};
+use crate::backends::amd_gpu::device_wide_classes;
 use crate::backends::shared;
 use crate::model::{self, Device, DeviceId};
-use crate::sysroot::{SysRoot, parse_cpu_list, read_string};
+use crate::sysroot::{SysRoot, list_dir, parse_cpu_list, read_string};
+use crate::video::tracker::{Attribution, Tick, Tracker};
 
 /// How often the cgroup tree is walked again, for units that started or stopped.
 pub const WALK_EVERY: Duration = Duration::from_secs(5);
@@ -29,6 +34,16 @@ struct ClientPrev {
     at: Instant,
     engines: Vec<EngineCounter>,
     loads: Option<Vec<(String, f64)>>,
+}
+
+/// What all of a GPU's clients add up to.
+#[derive(Default)]
+struct GpuSum {
+    driver: String,
+    /// Load per engine class: every class a client counts, 0 when idle.
+    loads: HashMap<String, f64>,
+    /// Whether any client had a previous reading to compute its load from.
+    measured: bool,
 }
 
 /// What a row's GPU clients add up to.
@@ -49,6 +64,8 @@ pub(crate) struct LiveSource {
     namer: Namer,
     /// The user KWinfo runs as, on the live system; `None` for a captured tree.
     own_uid: Option<u32>,
+    /// The live system, or a captured tree with processes.
+    has_processes: bool,
     /// The units as of the last walk; `None` without cgroup v2.
     units: Option<Vec<UnitCgroup>>,
     walked_at: Option<Instant>,
@@ -57,16 +74,24 @@ pub(crate) struct LiveSource {
     cpus: f64,
     /// The GPUs, by PCI address; `None` until first needed.
     gpus: Option<Vec<(String, Device)>>,
+    /// Per AMD GPU, the engine classes its firmware reports load for.
+    device_wide: HashMap<String, Vec<&'static str>>,
     /// `usage_usec` per cgroup at the previous tick.
     cpu_prev: HashMap<String, (Instant, u64)>,
     /// Per GPU client (`drm-pdev`, `drm-client-id`).
     gpu_prev: HashMap<(String, u64), ClientPrev>,
+    tracker: Tracker,
 }
 
 impl LiveSource {
     pub fn new(root: SysRoot, privileged: Option<Box<dyn GpuClientSource>>) -> Self {
         let own_uid = if root.is_host() { own_uid(&root) } else { None };
+        let has_processes = root.is_host()
+            || list_dir(&root.proc(""))
+                .iter()
+                .any(|n| n.parse::<u32>().is_ok());
         Self {
+            has_processes,
             scanner: ClientScanner::new(root.clone()),
             namer: Namer::new(root.clone()),
             own_uid,
@@ -75,8 +100,10 @@ impl LiveSource {
             names_at: root.now(),
             cpus: 1.0,
             gpus: None,
+            device_wide: HashMap::new(),
             cpu_prev: HashMap::new(),
             gpu_prev: HashMap::new(),
+            tracker: Tracker::new(root.clone()),
             privileged,
             root,
         }
@@ -139,6 +166,7 @@ impl LiveSource {
             memory: None,
             gpu: None,
             gpu_engines: Vec::new(),
+            video: None,
             gpu_memory: None,
         }
     }
@@ -222,11 +250,16 @@ impl LiveSource {
 impl Source for LiveSource {
     fn gpus(&mut self) -> Vec<Device> {
         self.gpus = None;
+        self.device_wide.clear();
         self.gpu_list().iter().map(|(_, d)| d.clone()).collect()
     }
 
     fn channel_source(&self) -> model::Source {
         model::Source::Unprivileged
+    }
+
+    fn has_processes(&self) -> bool {
+        self.has_processes
     }
 
     fn describe(&mut self, key: &str) -> Option<(ServiceKind, String, Option<String>)> {
@@ -313,13 +346,30 @@ impl Source for LiveSource {
         // GPU load and memory: every client belongs to the unit its process is in.
         let gpus = self.gpu_list().to_vec();
         let mut per_gpu: HashMap<&str, (f64, bool)> = HashMap::new();
+        let mut sums: HashMap<&str, GpuSum> = HashMap::new();
         let mut row_gpu = vec![RowGpu::default(); rows.len()];
         let mut memory_reported = true;
+        // Each client's loads, for the video tracker.
+        let mut client_loads = Vec::new();
         if let Some((at, clients)) = &clients {
             memory_reported = clients.is_empty() || clients.iter().any(|c| c.resident.is_some());
             let mut next = HashMap::new();
             for client in clients.iter() {
                 let loads = self.client_loads(client, *at, &mut next);
+                client_loads.push(loads.clone());
+                let sum = sums.entry(client.pdev.as_str()).or_default();
+                if sum.driver.is_empty() {
+                    sum.driver.clone_from(&client.driver);
+                }
+                for engine in &client.engines {
+                    sum.loads.entry(engine.class.clone()).or_default();
+                }
+                if let Some(loads) = &loads {
+                    sum.measured = true;
+                    for (class, load) in loads {
+                        *sum.loads.entry(class.clone()).or_default() += load;
+                    }
+                }
                 let total = per_gpu.entry(client.pdev.as_str()).or_default();
                 if let Some(bytes) = client.resident {
                     *total = (total.0 + bytes as f64, true);
@@ -365,18 +415,85 @@ impl Source for LiveSource {
                 })
                 .collect();
             engines.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-            row.gpu = if gpu.clients == 0 {
-                Some(0.0)
+            let video = gpu
+                .engines
+                .iter()
+                .filter(|((_, class), _)| is_video_engine(class))
+                .map(|(_, load)| load.min(100.0))
+                .fold(0.0, f64::max);
+            (row.gpu, row.video) = if gpu.clients == 0 {
+                (Some(0.0), Some(0.0))
             } else if gpu.measured {
-                Some(engines.first().map_or(0.0, |e| e.1))
+                (Some(engines.first().map_or(0.0, |e| e.1)), Some(video))
             } else {
-                None
+                (None, None)
             };
             row.gpu_engines = engines;
             row.gpu_memory = memory_reported.then_some(gpu.memory);
         }
         self.units = units;
         table.rows = rows;
+
+        // Engine load per GPU from all its clients, unless they do not all count, or the
+        // helper reads the GPU's own counters, or its firmware reports a class's load.
+        let mut gpu_engines = Vec::new();
+        if scope == GpuScope::All && clients.is_some() {
+            for (address, device) in &gpus {
+                let Some(sum) = sums.get(address.as_str()) else {
+                    // Nobody uses it: every engine is idle.
+                    gpu_engines.push((device.id.clone(), Vec::new()));
+                    continue;
+                };
+                let pmu = self
+                    .privileged
+                    .as_ref()
+                    .is_some_and(|helper| helper.engine_counters(&sum.driver));
+                if pmu {
+                    continue;
+                }
+                let covered: &[&str] = if sum.driver == "amdgpu" {
+                    let root = &self.root;
+                    self.device_wide
+                        .entry(address.clone())
+                        .or_insert_with(|| device_wide_classes(root, address))
+                } else {
+                    &[]
+                };
+                let mut loads: EngineLoads = sum
+                    .loads
+                    .iter()
+                    .filter(|(class, _)| !covered.contains(&class.as_str()))
+                    .map(|(class, load)| (class.clone(), sum.measured.then(|| load.min(100.0))))
+                    .collect();
+                loads.sort_by(|a, b| engine_order(&a.0).cmp(&engine_order(&b.0)));
+                gpu_engines.push((device.id.clone(), loads));
+            }
+        }
+
+        let video = want.video.then(|| {
+            let list: &[GpuClient] = clients.as_ref().map_or(&[], |(_, c)| c.as_slice());
+            let tick = Tick {
+                now,
+                cpus: self.cpus,
+                clients: list,
+                loads: &client_loads,
+                scope,
+                gpus: &gpus,
+            };
+            let helper: Option<&mut dyn GpuClientSource> = match &mut self.privileged {
+                Some(helper) => Some(helper.as_mut()),
+                None => None,
+            };
+            let (root, units, namer, own_uid) = (
+                &self.root,
+                self.units.as_deref().unwrap_or_default(),
+                &mut self.namer,
+                self.own_uid,
+            );
+            self.tracker.tick(&tick, helper, &mut |pid| {
+                attribution(root, units, namer, own_uid, pid)
+            })
+        });
 
         let gpu_memory = gpus
             .iter()
@@ -392,8 +509,48 @@ impl Source for LiveSource {
         Collected {
             table,
             gpu_memory,
+            gpu_engines,
             gpu_source,
+            video,
         }
+    }
+}
+
+/// Who a process belongs to: the unit its cgroup is in, by name, and its owner unless
+/// that is the user KWinfo runs as.
+fn attribution(
+    root: &SysRoot,
+    units: &[UnitCgroup],
+    namer: &mut Namer,
+    own_uid: Option<u32>,
+    pid: u32,
+) -> Attribution {
+    let unit = process_cgroup(root, pid).and_then(|cgroup| {
+        let mut path = cgroup.as_str();
+        loop {
+            if let Some(unit) = units.iter().find(|u| u.path == path) {
+                return Some(unit);
+            }
+            path = path.rsplit_once('/')?.0;
+        }
+    });
+    let uid = status_uid(root, &pid.to_string()).or(unit.and_then(|u| u.uid));
+    let user = uid
+        .filter(|&uid| Some(uid) != own_uid)
+        .map(|uid| namer.user(uid).unwrap_or_else(|| format!("uid {uid}")));
+    match unit {
+        Some(unit) => Attribution {
+            service: Some(Arc::clone(&unit.key)),
+            app: match (&unit.app, unit.uid) {
+                (Some(id), Some(uid)) => namer.app(uid, id),
+                _ => unit_name(unit.kind, &unit.unit),
+            },
+            user,
+        },
+        None => Attribution {
+            user,
+            ..Attribution::default()
+        },
     }
 }
 
@@ -411,7 +568,12 @@ fn owner_row(cgroup: &str, rows: &HashMap<&str, usize>) -> Option<usize> {
 
 /// The real user id of this process, from `/proc/self/status`.
 fn own_uid(root: &SysRoot) -> Option<u32> {
-    let status = std::fs::read_to_string(root.proc("self/status")).ok()?;
+    status_uid(root, "self")
+}
+
+/// The real user id of a process (`self` or a process id), from its `status`.
+fn status_uid(root: &SysRoot, process: &str) -> Option<u32> {
+    let status = std::fs::read_to_string(root.proc(format!("{process}/status"))).ok()?;
     status
         .lines()
         .find_map(|line| line.strip_prefix("Uid:"))?
@@ -444,6 +606,7 @@ mod tests {
         Want {
             all: true,
             pinned: &[],
+            video: false,
         }
     }
 
@@ -584,6 +747,7 @@ mod tests {
         let collected = source.collect(&Want {
             all: false,
             pinned: &pinned,
+            video: false,
         });
         assert!(!collected.table.complete);
         let keys: Vec<&str> = collected.table.rows.iter().map(|r| &*r.key).collect();
@@ -626,6 +790,7 @@ mod tests {
             client_id: 77,
             engines: Vec::new(),
             resident: Some(1 << 20),
+            pid: None,
         };
         let helper = Helper(Arc::new(vec![client]));
         let mut source = LiveSource::new(root, Some(Box::new(helper))).running_as(1000);
@@ -684,6 +849,176 @@ mod tests {
         );
         assert_eq!(describe(&mut source, "other:init.scope").1, "systemd");
         assert!(source.describe("cpu:0").is_none());
+    }
+
+    /// `/proc/<pid>/stat` of a process with `ticks` of CPU time, started at `start`.
+    fn stat(pid: u32, comm: &str, ticks: u64, start: u64) -> String {
+        format!(
+            "{pid} ({comm}) S 1 {pid} {pid} 0 -1 4194560 2048 0 0 0 {ticks} 0 0 0 20 0 9 0 \
+             {start} 2147483648 40960 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 3 0 0\n"
+        )
+    }
+
+    #[test]
+    fn a_quick_sync_transcode_gets_a_video_row_and_a_session() {
+        let (_dir, root, clock) = laptop();
+        // Jellyfin's process, here its transcoder, holds GPU client 5.
+        write(&root, "proc/900/stat", &stat(900, "ffmpeg", 1_000, 50_000));
+        write(
+            &root,
+            "proc/900/status",
+            "Name:\tffmpeg\nUid:\t110\t110\t110\t110\n",
+        );
+        let args = [
+            "/usr/lib/jellyfin-ffmpeg/ffmpeg",
+            "-hwaccel",
+            "qsv",
+            "-c:v",
+            "h264_qsv",
+            "-i",
+            "file:/srv/media/film.mkv",
+            "-codec:v:0",
+            "hevc_qsv",
+            "-f",
+            "hls",
+            "/var/lib/jellyfin/transcodes/0123.m3u8",
+        ];
+        write(&root, "proc/900/cmdline", &(args.join("\0") + "\0"));
+        write(
+            &root,
+            "proc/900/maps",
+            "7f1c4d000000-7f1c4d300000 r-xp 00000000 103:02 2105 \
+             /usr/lib/jellyfin-ffmpeg/lib/libmfx-gen.so.1.2.13\n\
+             7f1c4f000000-7f1c4f900000 r-xp 00000000 103:02 2107 \
+             /usr/lib/jellyfin-ffmpeg/lib/dri/iHD_drv_video.so\n",
+        );
+        let pinned: Vec<Arc<str>> = vec![Arc::from("system:jellyfin.service")];
+        let want = Want {
+            all: false,
+            pinned: &pinned,
+            video: true,
+        };
+        let mut source = LiveSource::new(root.clone(), None);
+        let first = source.collect(&want).video.unwrap();
+        // The command line asks for a transcode; nothing measured yet.
+        assert_eq!(first.rows.len(), 1);
+        assert!(first.rows[0].idle);
+
+        clock.set(Duration::from_secs(2));
+        // 1 s of CPU time and 2 s of the two video engines' time in 2 s.
+        write(&root, "proc/900/stat", &stat(900, "ffmpeg", 1_100, 50_000));
+        bump(
+            &root,
+            "proc/900/fdinfo/7",
+            "drm-engine-video:",
+            2_000_000_000,
+        );
+        let collected = source.collect(&want);
+        let jellyfin = row(&collected.table, "system:jellyfin.service");
+        assert_close(jellyfin.video, 50.0);
+        let video = collected.video.unwrap();
+        let ffmpeg = &video.rows[0];
+        assert_eq!(
+            (ffmpeg.process.as_str(), ffmpeg.app.as_str()),
+            ("ffmpeg", "jellyfin")
+        );
+        assert_eq!(ffmpeg.service.as_deref(), Some("system:jellyfin.service"));
+        assert_eq!(ffmpeg.user.as_deref(), Some("jellyfin"));
+        assert_eq!(ffmpeg.operation, crate::video::Operation::Transcode);
+        assert_eq!(ffmpeg.method_text(), "Quick Sync");
+        assert_eq!(ffmpeg.codecs, "H.264 → HEVC");
+        assert!(!ffmpeg.idle && !ffmpeg.guessed);
+        assert_eq!(ffmpeg.engines, [("Video".to_string(), 50.0)]);
+        assert_close(ffmpeg.video_load, 50.0);
+        // 1 s in 2 s on 12 CPUs.
+        assert_close(ffmpeg.cpu, 100.0 / 24.0);
+        assert_eq!(
+            ffmpeg.gpu.as_ref().map(|g| g.0.as_str()),
+            Some("drm:0000:00:02.0")
+        );
+        assert_eq!(video.counts(), (0, 1));
+
+        // The transcode ends with its process: its session is kept.
+        clock.set(Duration::from_secs(4));
+        std::fs::remove_dir_all(root.proc("900")).unwrap();
+        let video = source.collect(&want).video.unwrap();
+        assert!(video.rows.is_empty());
+        let session = &video.sessions[0];
+        assert_eq!(session.method, "Quick Sync");
+        assert_eq!(session.stats.video_peak, Some(50.0));
+        assert_eq!(session.duration(), Duration::from_secs(2));
+    }
+
+    #[test]
+    fn the_780m_decodes_and_encodes_with_va_api_and_handbrake_uses_the_cpu() {
+        let (_dir, root) = copy_of(&crate::backends::test_support::synthetic_780m());
+        let clock = Arc::new(ReplayClock::new());
+        let root = root.with_clock(Arc::clone(&clock));
+        let want = Want {
+            all: true,
+            pinned: &[],
+            video: true,
+        };
+        let mut source = LiveSource::new(root.clone(), None);
+        let first = source.collect(&want);
+        assert!(first.video.unwrap().rows.is_empty(), "nothing measured yet");
+
+        clock.set(Duration::from_secs(2));
+        // VCN 4 counts mpv's decoding as `enc`: 1 s in 2 s. OBS encodes 0.6 s.
+        bump(
+            &root,
+            "proc/4321/fdinfo/17",
+            "drm-engine-enc:",
+            1_000_000_000,
+        );
+        bump(&root, "proc/5120/fdinfo/41", "drm-engine-enc:", 600_000_000);
+        write(&root, "proc/4321/stat", &stat(4321, "mpv", 9_520, 48_000));
+        write(&root, "proc/5120/stat", &stat(5120, "obs", 14_010, 51_000));
+        // HandBrake: 16 s of CPU time in 2 s, half of the 16 CPUs.
+        write(&root, "proc/6200/stat", &stat(6200, "ghb", 33_600, 60_000));
+        let collected = source.collect(&want);
+        let video = collected.video.unwrap();
+        let by_process = |name: &str| {
+            video
+                .rows
+                .iter()
+                .find(|r| r.process == name)
+                .unwrap_or_else(|| panic!("no row for {name}: {:?}", video.rows))
+        };
+
+        let mpv = by_process("mpv");
+        assert_eq!(mpv.app, "mpv Media Player");
+        assert_eq!(mpv.user.as_deref(), Some("sam"));
+        assert_eq!(mpv.operation, crate::video::Operation::Decode);
+        assert!(mpv.guessed, "VCN 4 does not tell decoding from encoding");
+        assert_eq!(mpv.method_text(), "VA-API");
+        assert_eq!(mpv.engines, [("Video".to_string(), 50.0)]);
+
+        let obs = by_process("OBS Studio");
+        assert_eq!(
+            obs.service.as_deref(),
+            Some("app:1000:com.obsproject.Studio")
+        );
+        assert_eq!(obs.operation, crate::video::Operation::Encode);
+        assert_eq!(obs.method_text(), "VA-API");
+        assert_close(obs.video_load, 30.0);
+
+        let ghb = by_process("HandBrake");
+        assert_eq!(ghb.operation, crate::video::Operation::Transcode);
+        assert_eq!(ghb.method_text(), "Software");
+        // HandBrake links every encoder it offers, so its libraries do not say which.
+        assert_eq!(ghb.codecs, "");
+        assert_close(ghb.cpu, 50.0);
+        assert_eq!(video.counts(), (1, 2));
+
+        let mpv_app = row(&collected.table, "app:1000:mpv");
+        assert_close(mpv_app.video, 50.0);
+        // The firmware reports graphics and video load for the whole GPU, so the
+        // clients' sums add no rows.
+        assert_eq!(
+            collected.gpu_engines,
+            [(DeviceId::new("drm:0000:c4:00.0"), Vec::new())]
+        );
     }
 
     #[test]

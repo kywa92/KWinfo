@@ -9,6 +9,13 @@
 //!
 //! Reading another user's `/proc/<pid>/fd` takes `CAP_SYS_PTRACE`, so KWinfo itself sees
 //! only its user's processes; the privileged helper runs the same scanner for all of them.
+//!
+//! `amdgpu` names its video rings `dec` and `enc`, but from VCN 4 on (Radeon 740M–780M,
+//! 880M/890M and later) one unified ring does both, and the kernel reports it as `enc`
+//! (`AMDGPU_HW_IP_VCN_ENC` "re-used to support both encoding and decoding jobs"). On
+//! those GPUs the scanner reports that ring as `video`, decode and encode together as on
+//! Intel, with as many engines as the GPU has VCN instances; only VCN 3 and older count
+//! `dec` and `enc` apart. The VCN version comes from `ip_discovery` in sysfs.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -40,6 +47,10 @@ pub struct GpuClient {
     /// report memory per client.
     #[serde(default)]
     pub resident: Option<u64>,
+    /// The process that holds it (the first, when several share it); `None` from a
+    /// helper older than M8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
 }
 
 /// One engine class's busy counter.
@@ -96,16 +107,51 @@ fn class_name(class: &str) -> &str {
     }
 }
 
-/// An engine class as the Services view shows it: `Render`, `Video`, `Video Enhance`.
+/// An engine class as the Services and Video views show it: `Render`, `Video`,
+/// `Video Enhance`; for AMD `Graphics`, `Video Decode`, `Video Encode`.
 pub fn engine_label(class: &str) -> String {
     match class {
-        "render" => "Render".to_string(),
-        "copy" => "Copy".to_string(),
-        "video" => "Video".to_string(),
-        "video-enhance" => "Video Enhance".to_string(),
-        "compute" => "Compute".to_string(),
-        other => other.to_string(),
+        "render" => "Render",
+        "copy" => "Copy",
+        "video" => "Video",
+        "video-enhance" => "Video Enhance",
+        "compute" => "Compute",
+        "gfx" => "Graphics",
+        "dma" => "DMA",
+        "dec" => "Video Decode",
+        "enc" => "Video Encode",
+        "enc_1" => "Video Encode 2",
+        "jpeg" => "JPEG",
+        "vpe" => "Video Processing",
+        other => return other.to_string(),
     }
+    .to_string()
+}
+
+/// Whether an engine class does video work: Intel's video and video enhance engines,
+/// AMD's VCN decode, encode and JPEG rings and its video processing engine (VPE).
+pub fn is_video_engine(class: &str) -> bool {
+    matches!(
+        class,
+        "video" | "video-enhance" | "dec" | "enc" | "enc_1" | "jpeg" | "vpe"
+    )
+}
+
+/// Where an engine class comes in lists of a GPU's engines: 3D and compute first, then
+/// the video engines, then copy engines and classes KWinfo does not know.
+pub fn engine_order(class: &str) -> (u8, &str) {
+    let rank = match class {
+        "render" | "gfx" => 0,
+        "compute" => 1,
+        "video" | "dec" => 2,
+        "enc" => 3,
+        "enc_1" => 4,
+        "jpeg" => 5,
+        "video-enhance" | "vpe" => 6,
+        "copy" | "dma" => 7,
+        _ => 8,
+    };
+    (rank, class)
 }
 
 /// `10240 KiB` → 10485760.
@@ -214,6 +260,54 @@ fn drm_descriptors(root: &SysRoot, pid: u32) -> io::Result<Vec<u32>> {
     Ok(fds)
 }
 
+/// An AMD GPU's video engines: the VCN major version and how many instances work, from
+/// `/sys/bus/pci/devices/<pdev>/ip_discovery/die/0/UVD/<n>/{major,harvest}`. `None`
+/// without IP discovery (or for another vendor's GPU).
+pub fn amd_vcn(root: &SysRoot, pdev: &str) -> Option<(u32, u32)> {
+    let dir = root.sys(format!("bus/pci/devices/{pdev}/ip_discovery/die/0/UVD"));
+    let mut major = None;
+    let mut instances = 0;
+    for name in list_dir(&dir) {
+        if name.parse::<u32>().is_err() {
+            continue;
+        }
+        let instance = dir.join(&name);
+        let read = |file: &str| {
+            std::fs::read_to_string(instance.join(file))
+                .ok()
+                .and_then(|text| text.trim().parse::<u32>().ok())
+        };
+        if read("harvest").unwrap_or(0) != 0 {
+            continue;
+        }
+        if let Some(found) = read("major") {
+            major.get_or_insert(found);
+            instances += 1;
+        }
+    }
+    major.map(|major| (major, instances.max(1)))
+}
+
+/// Reports a VCN 4 or later GPU's unified ring as one `video` class; see the module
+/// documentation.
+fn unify_vcn(engines: &mut Vec<EngineCounter>, instances: u32) {
+    let mut video: Option<EngineCounter> = None;
+    engines.retain(|engine| {
+        if engine.class != "enc" && engine.class != "dec" {
+            return true;
+        }
+        let entry = video.get_or_insert(EngineCounter {
+            class: "video".to_string(),
+            busy: 0,
+            total: None,
+            capacity: instances,
+        });
+        entry.busy += engine.busy;
+        false
+    });
+    engines.extend(video);
+}
+
 /// Finds and reads GPU clients, remembering which processes have DRM descriptors so that
 /// a scan reads only those and the processes that are new.
 pub struct ClientScanner {
@@ -221,6 +315,9 @@ pub struct ClientScanner {
     /// Per process looked at: its DRM descriptors, or `None` when it could not be read.
     known: HashMap<u32, Option<Vec<u32>>>,
     last_full: Option<Instant>,
+    /// Per AMD GPU: the instances of its unified video ring, or `None` for VCN 3 and
+    /// older or when unknown.
+    unified_vcn: HashMap<String, Option<u32>>,
 }
 
 impl ClientScanner {
@@ -229,6 +326,7 @@ impl ClientScanner {
             root,
             known: HashMap::new(),
             last_full: None,
+            unified_vcn: HashMap::new(),
         }
     }
 
@@ -278,9 +376,11 @@ impl ClientScanner {
                 continue;
             }
             let cgroup = process_cgroup(&self.root, pid).unwrap_or_default();
+            let root = &self.root;
+            let unified_vcn = &mut self.unified_vcn;
             fds.retain(|fd| {
-                let path = self.root.proc(format!("{pid}/fdinfo/{fd}"));
-                let Some(info) = std::fs::read_to_string(path)
+                let path = root.proc(format!("{pid}/fdinfo/{fd}"));
+                let Some(mut info) = std::fs::read_to_string(path)
                     .ok()
                     .as_deref()
                     .and_then(parse_fdinfo)
@@ -289,6 +389,15 @@ impl ClientScanner {
                     // whatever the process opens instead.
                     return false;
                 };
+                if info.driver == "amdgpu" {
+                    let unified = *unified_vcn.entry(info.pdev.clone()).or_insert_with(|| {
+                        amd_vcn(root, &info.pdev)
+                            .and_then(|(major, instances)| (major >= 4).then_some(instances))
+                    });
+                    if let Some(instances) = unified {
+                        unify_vcn(&mut info.engines, instances);
+                    }
+                }
                 if seen.insert((info.pdev.clone(), info.client_id)) {
                     result.clients.push(GpuClient {
                         cgroup: cgroup.clone(),
@@ -297,6 +406,7 @@ impl ClientScanner {
                         client_id: info.client_id,
                         engines: info.engines,
                         resident: info.resident,
+                        pid: Some(pid),
                     });
                 }
                 true
@@ -321,6 +431,48 @@ mod tests {
         drm-total-vram0:\t0\ndrm-resident-gtt:\t4096\ndrm-cycles-rcs:\t28257900\n\
         drm-total-cycles-rcs:\t7655183225\ndrm-cycles-vcs:\t0\n\
         drm-total-cycles-vcs:\t7655183225\ndrm-engine-capacity-vcs:\t2\n";
+
+    /// amdgpu on Linux 6.11: mpv decoding with VA-API on a Radeon 780M (VCN 4.0.2),
+    /// where the decode time shows as `enc`.
+    const AMDGPU: &str = "pos:\t0\nflags:\t02100002\nmnt_id:\t27\nino:\t1091\n\
+        drm-driver:\tamdgpu\ndrm-client-id:\t608\ndrm-pdev:\t0000:c4:00.0\npasid:\t32785\n\
+        drm-memory-vram:\t72048 KiB\ndrm-memory-gtt: \t44840 KiB\ndrm-memory-cpu: \t0 KiB\n\
+        amd-memory-visible-vram:\t72048 KiB\namd-evicted-vram:\t24000 KiB\n\
+        drm-shared-vram:\t25688 KiB\ndrm-shared-gtt:\t0 KiB\ndrm-shared-cpu:\t0 KiB\n\
+        drm-engine-gfx:\t51148124558 ns\ndrm-engine-enc:\t25198935219 ns\n";
+
+    #[test]
+    fn amd_vcn_4_reports_decode_and_encode_as_one_video_engine() {
+        let info = parse_fdinfo(AMDGPU).unwrap();
+        assert_eq!(info.resident, Some((72048 + 44840) * 1024));
+        let mut engines = info.engines.clone();
+        unify_vcn(&mut engines, 1);
+        let classes: Vec<(&str, u64, u32)> = engines
+            .iter()
+            .map(|e| (e.class.as_str(), e.busy, e.capacity))
+            .collect();
+        assert_eq!(
+            classes,
+            [("gfx", 51148124558, 1), ("video", 25198935219, 1)]
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = SysRoot::new(dir.path());
+        let uvd = dir
+            .path()
+            .join("sys/bus/pci/devices/0000:c4:00.0/ip_discovery/die/0/UVD");
+        for (instance, harvest) in [("0", "0"), ("1", "1")] {
+            std::fs::create_dir_all(uvd.join(instance)).unwrap();
+            std::fs::write(uvd.join(instance).join("major"), "4\n").unwrap();
+            std::fs::write(uvd.join(instance).join("harvest"), format!("{harvest}\n")).unwrap();
+        }
+        assert_eq!(
+            amd_vcn(&root, "0000:c4:00.0"),
+            Some((4, 1)),
+            "one harvested"
+        );
+        assert_eq!(amd_vcn(&root, "0000:00:02.0"), None);
+    }
 
     #[test]
     fn parses_i915_and_xe_fdinfo() {

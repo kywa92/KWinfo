@@ -24,7 +24,7 @@ fn workspace() -> PathBuf {
 
 fn replay(dir: &Path) -> std::sync::Arc<Snapshot> {
     let set = BackendSet::build(BackendChoice::Replay(dir.to_path_buf()));
-    assert_eq!(set.backends.len(), 8);
+    assert_eq!(set.backends.len(), 9);
     let sampler = Sampler::start(
         set.backends,
         SamplerConfig {

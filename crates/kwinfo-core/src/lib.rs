@@ -20,6 +20,7 @@ pub mod services;
 pub mod snapshot;
 pub mod stats;
 pub mod sysroot;
+pub mod video;
 
 pub use backend::Backend;
 pub use backends::{BackendChoice, BackendSet};

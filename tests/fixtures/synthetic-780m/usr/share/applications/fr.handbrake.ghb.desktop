@@ -1,0 +1,4 @@
+[Desktop Entry]
+Type=Application
+Name=HandBrake
+Exec=ghb %f

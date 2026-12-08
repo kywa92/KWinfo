@@ -1,0 +1,5 @@
+7f3a40000000-7f3a40200000 r-xp 00000000 103:02 3100 /usr/lib/x86_64-linux-gnu/libavcodec.so.60.31.102
+7f3a40400000-7f3a40600000 r-xp 00000000 103:02 3101 /usr/lib/x86_64-linux-gnu/libdav1d.so.7.0.0
+7f3a40800000-7f3a40a00000 r-xp 00000000 103:02 3102 /usr/lib/x86_64-linux-gnu/libva.so.2.2000.0
+7f3a40c00000-7f3a40e00000 r-xp 00000000 103:02 3103 /usr/lib/x86_64-linux-gnu/libva-drm.so.2.2000.0
+7f3a41000000-7f3a41200000 r-xp 00000000 103:02 3104 /usr/lib/x86_64-linux-gnu/dri/radeonsi_drv_video.so

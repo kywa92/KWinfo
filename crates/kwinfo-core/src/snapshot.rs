@@ -20,7 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context as _, bail};
 
 use crate::backends::block::VPD89_IDENTIFY;
-use crate::backends::{PCI_IDS_PATHS, is_pci_address};
+use crate::backends::{AMDGPU_IDS_PATH, PCI_IDS_PATHS, is_pci_address};
 use crate::sysroot::{SysRoot, lexical_join, list_dir, parse_hex, read_string};
 
 /// What a capture did, for the CLI to print and for the manifest file.
@@ -122,6 +122,8 @@ const NET_STAT_FILES: &[&str] = &[
     "rx_dropped",
     "tx_dropped",
 ];
+/// What the `amd_gpu` backend reads on an AMD GPU's PCI device.
+const AMD_GPU_FILES: &[&str] = &["gpu_busy_percent", "vcn_busy_percent", "gpu_metrics"];
 const PCI_FILES: &[&str] = &[
     "vendor",
     "device",
@@ -207,6 +209,7 @@ pub(crate) fn capture_tracked(source: &SysRoot, out: &Path) -> anyhow::Result<Ca
     };
     mirror.capture_all(source);
     mirror.write_pci_ids(source)?;
+    mirror.write_amdgpu_ids(source)?;
     let Mirror {
         report,
         scrubber,
@@ -278,7 +281,7 @@ impl Mirror {
             }
         }
 
-        // GPUs: clocks and PCI identity.
+        // GPUs: clocks, AMD load and video engines, and PCI identity.
         for name in list_dir(&source.sys("class/drm")) {
             let is_card = name
                 .strip_prefix("card")
@@ -296,6 +299,26 @@ impl Mirror {
                 });
             }
             self.copy_pci_device(source, &card.join("device"));
+            let device = card.join("device");
+            self.copy_files(&device, |f| AMD_GPU_FILES.contains(&f));
+            let uvd = device.join("ip_discovery/die/0/UVD");
+            for instance in list_dir(&source.path(&uvd)) {
+                self.copy_files(&uvd.join(instance), |f| {
+                    matches!(f, "major" | "minor" | "revision" | "harvest")
+                });
+            }
+            // The GPU clients name the GPU by address, which this link resolves.
+            if let Some(address) = source
+                .resolve(&source.path(&device))
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .filter(|a| is_pci_address(a))
+            {
+                self.walk(
+                    &PathBuf::from("sys/bus/pci/devices").join(address),
+                    false,
+                    0,
+                );
+            }
         }
 
         // Disks: the physical ones only (loop and zram devices can number in dozens).
@@ -576,6 +599,50 @@ impl Mirror {
         }
         let dest = self.out.join(PCI_IDS_PATHS[0]);
         fs::create_dir_all(dest.parent().expect("pci.ids path has a parent"))?;
+        fs::write(&dest, text)?;
+        self.report.files += 1;
+        Ok(())
+    }
+}
+
+impl Mirror {
+    /// Writes libdrm's names of the copied AMD GPUs, which tell a 780M from a 760M by
+    /// the revision, as [`Self::write_pci_ids`] does pci.ids' lines.
+    fn write_amdgpu_ids(&mut self, source: &SysRoot) -> anyhow::Result<()> {
+        let devices: BTreeSet<u32> = self
+            .pci_ids
+            .iter()
+            .filter(|(vendor, _)| *vendor == 0x1002)
+            .map(|(_, device)| *device)
+            .collect();
+        if devices.is_empty() {
+            return Ok(());
+        }
+        let Ok(full) = fs::read_to_string(source.path(AMDGPU_IDS_PATH)) else {
+            return Ok(());
+        };
+        let mut text =
+            String::from("# Excerpt of libdrm's amdgpu.ids (MIT) written by kwinfo-cli snapshot\n");
+        let mut keep = false;
+        for line in full.lines() {
+            if line.starts_with('#') || line.trim().is_empty() {
+                continue;
+            }
+            if !line.starts_with(['\t', ' ']) {
+                let device = line.split(',').next().map(str::trim);
+                // The version line has no comma; board lines follow their device's.
+                keep = !line.contains(',')
+                    || device
+                        .and_then(|d| u32::from_str_radix(d, 16).ok())
+                        .is_some_and(|d| devices.contains(&d));
+            }
+            if keep {
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+        let dest = self.out.join(AMDGPU_IDS_PATH);
+        fs::create_dir_all(dest.parent().expect("amdgpu.ids path has a parent"))?;
         fs::write(&dest, text)?;
         self.report.files += 1;
         Ok(())

@@ -180,6 +180,16 @@ impl Service {
     ) -> fdo::Result<String> {
         self.answer(&header, connection, Request::DrmClients).await
     }
+
+    async fn video_libraries(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+        pids: Vec<u32>,
+    ) -> fdo::Result<String> {
+        self.answer(&header, connection, Request::VideoLibraries { pids })
+            .await
+    }
 }
 
 /// Owns the service name on the system bus and serves until idle.

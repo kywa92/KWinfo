@@ -18,6 +18,7 @@ Decisions taken from your answers:
 | First test machine | Intel Core i7-8700K + Intel UHD 630 iGPU. Later: AMD CPU + NVIDIA GPU, then Intel CPU + NVIDIA GPU |
 | Targets from M7 | A ThinkPad X1 Carbon (Gen 11 or older, `i915`) on Ubuntu 24.04, and a Debian 13 server with its own desktop. Both Intel with integrated graphics |
 | Scope after v1 | Per-service CPU, memory, GPU load and GPU memory (M7, section 3.8). The server runs the same window as the laptop |
+| Video work (M8) | Which processes decode, encode or transcode video, in software or on the GPU (Quick Sync, VA-API, ...), on which engines and at what load, with statistics, graphs and CSV logs (sections 3.9, 4.6 and 6.5). Intel integrated graphics, and AMD's RDNA mobile integrated graphics with the Radeon 780M as the model |
 
 Assumptions I made. Change any of them and the plan adjusts, nothing below is locked to them:
 
@@ -315,11 +316,83 @@ or a service is pinned. A captured tree without processes, as `kwinfo-cli snapsh
 writes it, has no GPU figures rather than zeros.
 
 **Pinning.** "Add to sensors" makes a service a device group of the sensor table
-(`svc:<kind>:<name>`, rows CPU Usage, Memory Used, GPU Load and GPU Memory Used), so that
-graphs, logging, alerts and tray values work for it like for any sensor. Pins are saved
-by service key, which survives restarts and new app instances. "Remove from sensors"
-drops the group: backends can now retire devices, which the sampler did not support
-before.
+(`svc:<kind>:<name>`, rows CPU Usage, Memory Used, GPU Load, GPU Video Load since M8, and
+GPU Memory Used), so that graphs, logging, alerts and tray values work for it like for
+any sensor. Pins are saved by service key, which survives restarts and new app
+instances. "Remove from sensors" drops the group: backends can now retire devices, which
+the sampler did not support before.
+
+### 3.9 Video work (M8)
+
+Which processes decode, encode or transcode video, how, on which GPU engines, and at what
+cost (`kwinfo_core::video`). Three sources per process, each with its limit:
+
+| Source | What it tells | Limit |
+|---|---|---|
+| The GPU clients' engine time (section 3.8) | Load per engine class: i915's `video` (VCS) and `video-enhance` (VECS), amdgpu's `dec`, `enc`, `jpeg` and `vpe` | Intel's video engines decode and encode, and the kernel counts both as `video`. amdgpu's VCN 4 and later (RDNA 3, so the 780M) count both as `enc`; its capacity is the number of VCN instances |
+| The command line | What ffmpeg (also the builds Jellyfin, Emby and Plex run), `gst-launch-1.0`, HandBrakeCLI and the one-codec tools (x264, x265, SvtAv1EncApp, rav1e, aomenc, vpxenc, kvazaar, dav1d) were asked to do: decoders and encoders with their method (`hevc_qsv`, `h264_vaapi`, `libx264`), `-hwaccel`, the codecs | The only source of decoding versus encoding on Intel. Other apps are known by name with the work they usually do (players decode, screen recorders encode); the view marks that as a guess |
+| The loaded libraries (`/proc/<pid>/maps`) | The video API a process set up: a VA-API driver (`iHD`, `radeonsi`), the Quick Sync runtime (`libmfx-gen` for oneVPL, `libmfxhw64` for the Media SDK), VDPAU, Vulkan, NVENC/NVDEC, OpenCL, and the codec plugins GStreamer and VLC loaded | A library says what a process can do, not what it does, so it only names the method of work that the engines or the CPU show. Other users' maps need the helper (`VideoLibraries`, section 3.5) |
+
+A process gets a row when its command line asks for video work (for as long as it runs,
+marked idle while it waits), when one of its GPU clients keeps a video engine busy, or
+when it is a player, recorder or codec tool by name and uses the CPU (3 % of one CPU, 25 %
+for a recorder, which also draws previews): software work. A row stays 10 s after its work
+stops, so that a paused player keeps its session. Each row has the process, its app or
+service and user (as in the Services view), the operation (Decode, Encode, Transcode,
+Processing), the codecs, the method of each stage (decoding, filters, encoding: Quick
+Sync, VA-API, Vulkan Video, VDPAU, NVENC/NVDEC, OpenCL, GPU, Software), the GPU and the
+load of each engine it uses, the load of its busiest video engine, its CPU share, and
+session statistics: when it started, and the average and peak of video load and CPU. A
+session that ends moves to a list of ended sessions, kept while KWinfo runs, and to the
+log.
+
+**Engine rows per GPU**, in the GPU group of the sensor table and as the Video view's
+tiles (section 6.5 lists them by GPU):
+
+- Intel, with the helper: the i915 PMU per engine class and, for a class with several
+  engines, per engine (`pmu.video0`, `pmu.video1`), with RC6 residency.
+- AMD, without privileges: the `amd_gpu` backend reads the firmware's figures for the
+  whole GPU, `gpu_busy_percent`, `vcn_busy_percent` (Linux 6.10 and later for Rembrandt,
+  Phoenix, Hawk Point and Strix Point) and the `gpu_metrics` table (format 2.1 on
+  Rembrandt, Phoenix and Hawk Point: multimedia activity, the average VCLK and DCLK;
+  format 3.0 on the Strix APUs: VCLK).
+- Otherwise: the sum of every client's engine load (`clients.<class>`), once every
+  process can be read (through the helper, as root, or from a captured tree), for the
+  classes the PMU or the firmware does not count.
+
+A **Video Apps** group in the sensor table, Software Video CPU Usage (the CPU share of
+software video work), Software Video Processes and Hardware Video Processes, gives video
+work graphs, alerts, logging and tray values.
+
+**AMD names.** `pci.ids` knows the 780M's chip only as Phoenix1, so the GPU is named from
+libdrm's `amdgpu.ids` by device and PCI revision (15BF revision C4 is the Radeon 780M,
+C5 the 740M); snapshots copy the lines for the GPUs they find. amdgpu's hwmon labels read
+as GPU Temperature (edge), GPU Hot Spot Temperature (junction), GPU Memory Temperature,
+GPU Core Voltage (vddgfx), GPU SoC Voltage (vddnb), Package Power (PPT; on an APU the
+whole package), GPU Clock (sclk) and GPU Memory Clock (mclk).
+
+**Cost.** Processes are looked at only while the Video view is open, the Video Apps rows
+are shown or video logging runs: new ones every tick, all of them every 5 s, the
+libraries of working ones every 60 s.
+
+**Logging.** While CSV logging runs (section 2), two more files go next to the sensor
+log, each created with its first row and rotated daily with it.
+`kwinfo-video-<stamp>.csv` has a row per working process at every logged tick: time,
+process, app, user, service, operation (and whether it is a guess), method, the decoding,
+encoding and filter methods, codecs, GPU, engines, video load, CPU, time active, idle.
+`kwinfo-video-sessions-<stamp>.csv` has a row per ended session: start, end, duration,
+process, app, user, operation, method, codecs, GPU, video and CPU average and peak, and
+the command line. The services backend writes them on the sampler thread.
+
+**Command line.** `kwinfo-cli video` watches for `--duration` (2 s by default) and prints
+each GPU's engines, the processes and the ended sessions; `--json` prints the same as
+JSON; `--mock` and `--replay` as for `list`.
+
+**Limits.** Intel cannot tell decoding from encoding; the command line or a guess does.
+Reading a client's cycles on `xe` wakes the GPU (runtime PM and forcewake), so on `xe`
+the per-tick client reads that GPU Memory Used needs cost power; the targets use `i915`.
+The firmware's video load on AMD covers every process; a process's share comes from its
+clients' `enc` and `dec` time.
 
 ## 4. UI design
 
@@ -422,6 +495,29 @@ header sorts by that column, and the Ctrl+F filter applies to it. A line above t
 gives the totals and says whose processes the GPU columns cover. Right-click: Add to
 sensors / Remove from sensors, Show CPU, memory, GPU or GPU memory graph (each pins the
 service first), Copy unit name. Double-click opens the CPU graph.
+
+### 4.6 Video view (M8)
+
+A third entry, Video, in the switch at the top of the main window. From the top:
+
+- Each GPU's engines as tiles that fill the width (four to a row in the default window):
+  name, current reading, a filled graph of the last two minutes from the sensor history,
+  and average and peak since the statistics were reset. A click opens the row's graph.
+- A line with the number of processes working on video, how many on a GPU and how many on
+  the CPU, the CPU share of the software work, and whose processes the GPU figures cover.
+- The processes: Process (with app), Work ("Transcode H.264 to HEVC"; italic when
+  guessed), Method, GPU Engines, Video (the busiest video engine), CPU, Active, and the
+  last two minutes as a small graph (video load filled, CPU as a line). Idle rows go last
+  and grey. Sorting and the Ctrl+F filter (process, app, method, codec) as in the
+  Services view. Hover for methods per stage, GPU, every engine, the session's averages
+  and peaks, PID, user, service and command line. Right-click: Add to sensors / Remove
+  from sensors (the process's service), Show video engine graph, Show CPU graph, Copy
+  command line, Copy process ID. Double-click opens the service's video graph.
+- Ended sessions (collapsible): Process, Work and Method aligned with the table above,
+  then Ended, Lasted, video and CPU average / peak.
+
+A service added to the sensors gets a GPU Video Load row (its processes' busiest video
+engine), so a service's video work has graphs, logging and alerts.
 
 ## 5. Dark and light mode
 
@@ -539,6 +635,18 @@ coolers not covered by in-tree hwmon drivers (`liquidctl` bridge planned later).
 | | Battery | `power_supply` |
 | Debian 13 server | CPU and NVMe temperatures, SATA with `drivetemp` loaded, the Super I/O chip where a driver exists, S.M.A.R.T. | `coretemp`, `nvme`, `drivetemp`, Super I/O hwmon, helper |
 | Both | GPU clocks and loads; package, core and GT power; per-service usage | `intel_gpu`, helper, section 3.8 |
+
+### 6.5 Video engines by GPU (M8)
+
+| GPU | Engine rows | Per process | Source |
+|---|---|---|---|
+| Intel Gen 9 to Gen 12 on `i915` (UHD 630, Iris Xe) | GPU Clock, Core Load (render), Video Engine Load (VCS; with Video Engine 1 and 2 Load where there are two), Video Enhance Load (VECS), Copy Engine Load, RC6 Residency | `video`, `video-enhance`, `render`, `copy` engine time | `intel_gpu`, helper PMU, fdinfo |
+| Intel on `xe` (Lunar Lake, Battlemage and later) | the clients' sums, as above | cycles per engine class | fdinfo (wakes the GPU, section 3.9) |
+| AMD RDNA 2 and 3 APUs (Rembrandt, Phoenix: 680M, 780M, 760M, 740M) | GPU Clock, Core Load, Video Engine Load (VCN), Video Clock (VCLK), Video Decode Clock (DCLK), plus temperature, voltages and PPT from hwmon | `gfx`, `enc` (decoding and encoding on VCN 4), `dec` (VCN 3), `jpeg`, `vpe`, `compute` time | `amd_gpu`, `hwmon`, fdinfo |
+| AMD Strix Point and Strix Halo (RDNA 3.5) | as above; `gpu_metrics` 3.0 has VCLK only | as above | as above |
+
+The synthetic Radeon 780M fixture (`tests/fixtures/synthetic-780m`) stands in for the AMD
+laptop; an X1 Carbon capture with the helper will check the per-engine PMU rows.
 
 ## 7. Packaging
 
@@ -669,6 +777,7 @@ Each milestone ends in a runnable state. Sizes are rough solo-developer estimate
 | M5 | Logging, tray, alerts | CSV logger, `ksni` tray with value bitmaps, alerts and notifications, autostart, start minimised | ~1.5 weeks |
 | M6 | Packaging and 0.1.0 | cargo-deb, AppImage, release workflow, docs for modules/sensors-detect/it87/nct6683, first release | ~1 week |
 | M7 | Services and laptop temperatures | `thermal` backend, ThinkPad EC cleanup, per-service CPU, memory, GPU and GPU memory, the helper's `DrmClients`, Services view with pinning, GPU Memory Used, `kwinfo-cli services` | ~2 weeks |
+| M8 | Video work | Video work per process from engine time, command lines and libraries; the `amd_gpu` backend and libdrm names for AMD APUs; per-engine PMU rows; the helper's `VideoLibraries`; the Video view; the Video Apps group; video CSV logs; `kwinfo-cli video`; the synthetic 780M fixture | ~2 weeks |
 
 Post-v1, in order: AMD CPU, NVIDIA GPU, AMD GPU, NUT for UPS, `liquidctl` bridge, Flatpak,
 on-screen overlay, remote JSON API.
@@ -717,5 +826,6 @@ directly is simpler), `amdgpu-sysfs` (LGPL-3).
 
 ## 12. Next step
 
-M7 (sections 3.8, 4.5 and 6.4), then a test round on the X1 Carbon and the Debian server
-with `kwinfo-cli report` from each.
+M7 (sections 3.8, 4.5 and 6.4) and M8 (sections 3.9, 4.6 and 6.5), then a test round on
+the X1 Carbon and the Debian server with `kwinfo-cli report` and `kwinfo-cli video` from
+each, while a video plays and while ffmpeg transcodes with Quick Sync.

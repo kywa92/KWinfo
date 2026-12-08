@@ -178,7 +178,7 @@ impl CsvLogger {
         now: Instant,
     ) -> io::Result<()> {
         fs::create_dir_all(&self.spec.folder)?;
-        let (path, file) = create_unique(&self.spec.folder, &file_stamp(wall))?;
+        let (path, file) = create_unique(&self.spec.folder, "kwinfo", &file_stamp(wall))?;
         let mut writer = csv::Writer::from_writer(file);
         let mut header = vec!["time_utc".to_string(), "elapsed_s".to_string()];
         header.extend(names);
@@ -218,13 +218,17 @@ pub fn cell(value: Option<f64>, unit: Unit, decimals: u8) -> String {
     }
 }
 
-/// `kwinfo-<stamp>.csv` in `folder`, or `kwinfo-<stamp>-2.csv` and so on if taken.
-fn create_unique(folder: &Path, stamp: &str) -> io::Result<(PathBuf, File)> {
+/// `<prefix>-<stamp>.csv` in `folder`, or `<prefix>-<stamp>-2.csv` and so on if taken.
+pub(crate) fn create_unique(
+    folder: &Path,
+    prefix: &str,
+    stamp: &str,
+) -> io::Result<(PathBuf, File)> {
     for n in 1..1000 {
         let name = if n == 1 {
-            format!("kwinfo-{stamp}.csv")
+            format!("{prefix}-{stamp}.csv")
         } else {
-            format!("kwinfo-{stamp}-{n}.csv")
+            format!("{prefix}-{stamp}-{n}.csv")
         };
         let path = folder.join(name);
         match OpenOptions::new().write(true).create_new(true).open(&path) {
@@ -244,7 +248,7 @@ fn since_epoch(t: SystemTime) -> Duration {
 }
 
 /// Days since 1970-01-01, UTC.
-fn utc_day(t: SystemTime) -> i64 {
+pub(crate) fn utc_day(t: SystemTime) -> i64 {
     (since_epoch(t).as_secs() / 86_400) as i64
 }
 
@@ -281,7 +285,7 @@ pub fn iso_utc(t: SystemTime) -> String {
 }
 
 /// `20261020-140305`, for file names.
-fn file_stamp(t: SystemTime) -> String {
+pub(crate) fn file_stamp(t: SystemTime) -> String {
     let ((y, mo, d), (h, mi, s), _) = parts(t);
     format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}")
 }

@@ -146,6 +146,13 @@ pub fn format_number(v: f64, decimals: u8) -> String {
     let (sign, rest) = plain
         .strip_prefix('-')
         .map_or(("", plain.as_str()), |r| ("-", r));
+    // -0.0, and a small negative that rounds to zero, read as zero: a float sum of
+    // nothing is -0.0.
+    let sign = if rest.bytes().all(|b| b == b'0' || b == b'.') {
+        ""
+    } else {
+        sign
+    };
     let (int, frac) = rest
         .split_once('.')
         .map_or((rest, None), |(i, f)| (i, Some(f)));
@@ -184,6 +191,9 @@ mod tests {
         assert_eq!(format_number(2550.0, 1), "2,550.0");
         assert_eq!(format_number(-1_234_567.891, 2), "-1,234,567.89");
         assert_eq!(format_number(999.0, 0), "999");
+        assert_eq!(format_number(-0.0, 1), "0.0");
+        assert_eq!(format_number(-0.04, 1), "0.0");
+        assert_eq!(format_number(std::iter::empty::<f64>().sum(), 0), "0");
         assert_eq!(format_number(0.9449, 3), "0.945");
     }
 

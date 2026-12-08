@@ -43,6 +43,8 @@ pub enum Icon {
     ShieldCheck,
     Globe,
     Sensor,
+    /// A frame with a play mark: video.
+    Film,
     // Commands.
     ExpandAll,
     CollapseAll,
@@ -90,6 +92,7 @@ impl Icon {
             Category::Motherboard => Icon::Board,
             Category::Memory => Icon::MemoryStick,
             Category::Gpu => Icon::GraphicsCard,
+            Category::Video => Icon::Film,
             Category::Drive => Icon::Drive,
             Category::Smart => Icon::ShieldCheck,
             Category::Network => Icon::Globe,
@@ -412,6 +415,10 @@ fn draw(pen: &mut Pen, icon: Icon) {
             pen.line(1.4, &[(5.6, 8.0), (10.4, 8.0)]);
             pen.line(1.4, &[(5.6, 11.0), (8.6, 11.0)]);
         }
+        Icon::Film => {
+            pen.rect(W, (1.4, 3.0), (14.6, 13.0), 1.6);
+            pen.fill(&[(6.4, 5.4), (11.2, 8.0), (6.4, 10.6)]);
+        }
         Icon::Stopwatch => {
             pen.circle(W, (8.0, 9.2), 5.6);
             pen.line(1.8, &[(6.2, 1.4), (9.8, 1.4)]);
@@ -556,7 +563,7 @@ mod tests {
         }
     }
 
-    const ALL: [Icon; 35] = [
+    const ALL: [Icon; 36] = [
         Icon::Thermometer,
         Icon::Bolt,
         Icon::Wave,
@@ -580,6 +587,7 @@ mod tests {
         Icon::ShieldCheck,
         Icon::Globe,
         Icon::Sensor,
+        Icon::Film,
         Icon::ExpandAll,
         Icon::CollapseAll,
         Icon::Reset,

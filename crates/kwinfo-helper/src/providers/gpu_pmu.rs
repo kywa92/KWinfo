@@ -5,7 +5,15 @@
 //! that support several GPUs): `type` is the perf type, `cpumask` the CPU to count on,
 //! and `events/<name>` holds `config=0x...` for each event. Engine `busy` events and
 //! `rc6-residency` count nanoseconds, so load is their increase over elapsed time.
-//! The `xe` driver's PMU differs and is left for later.
+//!
+//! Every engine of a class is read: Tiger Lake and later laptop parts have two video
+//! engines (`vcs0`, `vcs1`; the kernel numbers the engines of a class from 0 whatever
+//! their hardware number). A class with several engines gets a row for their average,
+//! which is what the class's GPU client figures add up to, and a row per engine.
+//! Meteor Lake's media GT names its RC6 counter `rc6-residency-gt1`.
+//!
+//! The `xe` driver's PMU (Linux 6.15 and later) differs and is left for later; the
+//! services backend sums xe's GPU clients instead.
 
 use std::io;
 use std::time::Instant;
@@ -16,15 +24,42 @@ use kwinfo_core::{Category, Channel, ChannelId, Device, Kind, Sample, Source, Sy
 
 use super::{Provider, Status};
 
-/// The events read, the channel key and the row label.
-const EVENTS: [(&str, &str, &str); 6] = [
-    ("rcs0-busy", "pmu.render", "GPU Core Load"),
-    ("vcs0-busy", "pmu.video", "GPU Video Engine Load"),
-    ("vecs0-busy", "pmu.video_enhance", "GPU Video Enhance Load"),
-    ("bcs0-busy", "pmu.copy", "GPU Copy Engine Load"),
-    ("ccs0-busy", "pmu.compute", "GPU Compute Load"),
-    ("rc6-residency", "pmu.rc6", "GPU RC6 Residency"),
+/// Engine classes as the PMU names them, with the channel key and row label of the
+/// class: `vcs1-busy` is the second engine of class `vcs`.
+const ENGINES: [(&str, &str, &str); 5] = [
+    ("rcs", "pmu.render", "GPU Core Load"),
+    ("vcs", "pmu.video", "GPU Video Engine Load"),
+    ("vecs", "pmu.video_enhance", "GPU Video Enhance Load"),
+    ("bcs", "pmu.copy", "GPU Copy Engine Load"),
+    ("ccs", "pmu.compute", "GPU Compute Load"),
 ];
+
+/// RC6 counters: the events tried in turn, the channel key and the row label.
+const RC6: [(&[&str], &str, &str); 2] = [
+    (
+        &["rc6-residency", "rc6-residency-gt0"],
+        "pmu.rc6",
+        "GPU RC6 Residency",
+    ),
+    (
+        &["rc6-residency-gt1"],
+        "pmu.rc6_media",
+        "GPU Media RC6 Residency",
+    ),
+];
+
+/// The engines of `class` among a PMU's events, by number: `vcs0-busy`, `vcs1-busy`.
+fn instances(events: &[String], class: &str) -> Vec<(u32, String)> {
+    let mut found: Vec<(u32, String)> = events
+        .iter()
+        .filter_map(|event| {
+            let number = event.strip_prefix(class)?.strip_suffix("-busy")?;
+            Some((number.parse().ok()?, event.clone()))
+        })
+        .collect();
+    found.sort();
+    found
+}
 
 /// Opens and reads performance counters.
 pub trait PerfCounters: Send {
@@ -67,18 +102,26 @@ pub fn parse_event(text: &str) -> Option<u64> {
     })
 }
 
+/// One open counter and its previous reading.
 #[derive(Debug)]
-struct Engine {
-    channel: ChannelId,
-    counter: usize,
+struct Counter {
+    handle: usize,
     prev: Option<(u64, Instant)>,
+}
+
+/// A row: the average load of its counters, one engine or all of a class.
+#[derive(Debug)]
+struct Row {
+    channel: ChannelId,
+    counters: Vec<usize>,
 }
 
 /// See the module documentation.
 pub struct GpuPmu {
     root: SysRoot,
     counters: Box<dyn PerfCounters>,
-    engines: Vec<Engine>,
+    open: Vec<Counter>,
+    rows: Vec<Row>,
     status: Status,
 }
 
@@ -87,8 +130,31 @@ impl GpuPmu {
         Self {
             root,
             counters,
-            engines: Vec::new(),
+            open: Vec::new(),
+            rows: Vec::new(),
             status: Status::missing("The GPU counters have not been read yet"),
+        }
+    }
+
+    /// Opens the counter of `event`, by its index into `self.open`.
+    fn open_event(
+        &mut self,
+        dir: &std::path::Path,
+        event: &str,
+        pmu: u32,
+        cpu: i32,
+        failure: &mut Option<io::Error>,
+    ) -> Option<usize> {
+        let config = read_string(&dir.join("events").join(event)).and_then(|t| parse_event(&t))?;
+        match self.counters.open(pmu, config, cpu) {
+            Ok(handle) => {
+                self.open.push(Counter { handle, prev: None });
+                Some(self.open.len() - 1)
+            }
+            Err(err) => {
+                failure.get_or_insert(err);
+                None
+            }
         }
     }
 
@@ -115,7 +181,8 @@ impl Provider for GpuPmu {
     }
 
     fn enumerate(&mut self) -> Vec<(Device, Vec<Channel>)> {
-        self.engines.clear();
+        self.open.clear();
+        self.rows.clear();
         let base = self.root.sys("bus/event_source/devices");
         let mut out = Vec::new();
         let mut failure = None;
@@ -127,38 +194,64 @@ impl Provider for GpuPmu {
             let Ok(kind) = read_int(&dir.join("type")) else {
                 continue;
             };
+            let kind = kind as u32;
             let cpu = read_string(&dir.join("cpumask"))
                 .and_then(|mask| parse_cpu_list(&mask).first().copied())
-                .unwrap_or(0);
+                .unwrap_or(0) as i32;
+            let events = list_dir(&dir.join("events"));
             let device = self.device_of(&pmu);
             let mut channels = Vec::new();
-            for (event, key, label) in EVENTS {
-                let Some(config) =
-                    read_string(&dir.join("events").join(event)).and_then(|t| parse_event(&t))
-                else {
-                    continue;
-                };
-                let counter = match self.counters.open(kind as u32, config, cpu as i32) {
-                    Ok(counter) => counter,
-                    Err(err) => {
-                        failure.get_or_insert(err);
-                        continue;
-                    }
-                };
+            let mut add = |rows: &mut Vec<Row>, key: String, label: String, counters| {
                 let channel =
-                    Channel::new(&device.id, key, label, Kind::Usage).with_source(Source::Helper);
-                self.engines.push(Engine {
+                    Channel::new(&device.id, &key, label, Kind::Usage).with_source(Source::Helper);
+                rows.push(Row {
                     channel: channel.id.clone(),
-                    counter,
-                    prev: None,
+                    counters,
                 });
                 channels.push(channel);
+            };
+            for (class, key, label) in ENGINES {
+                let mut opened = Vec::new();
+                for (number, event) in instances(&events, class) {
+                    if let Some(index) = self.open_event(&dir, &event, kind, cpu, &mut failure) {
+                        opened.push((number, index));
+                    }
+                }
+                if opened.is_empty() {
+                    continue;
+                }
+                let all = opened.iter().map(|&(_, index)| index).collect();
+                add(&mut self.rows, key.to_string(), label.to_string(), all);
+                if opened.len() > 1 {
+                    let name = label.trim_end_matches(" Load");
+                    for (place, &(number, index)) in opened.iter().enumerate() {
+                        add(
+                            &mut self.rows,
+                            format!("{key}{number}"),
+                            format!("{name} {} Load", place + 1),
+                            vec![index],
+                        );
+                    }
+                }
+            }
+            for (candidates, key, label) in RC6 {
+                let found = candidates.iter().find(|e| events.iter().any(|x| x == *e));
+                if let Some(event) = found
+                    && let Some(index) = self.open_event(&dir, event, kind, cpu, &mut failure)
+                {
+                    add(
+                        &mut self.rows,
+                        key.to_string(),
+                        label.to_string(),
+                        vec![index],
+                    );
+                }
             }
             if !channels.is_empty() {
                 out.push((device, channels));
             }
         }
-        self.status = match (self.engines.is_empty(), failure) {
+        self.status = match (self.rows.is_empty(), failure) {
             (false, _) => Status::working(),
             (true, Some(err)) if err.kind() == io::ErrorKind::Unsupported => {
                 Status::missing("GPU performance counters are only read on the live Linux system.")
@@ -172,20 +265,28 @@ impl Provider for GpuPmu {
     }
 
     fn sample(&mut self, now: Instant, out: &mut Vec<Sample>) {
-        for engine in &mut self.engines {
-            let value = match self.counters.read(engine.counter) {
+        let loads: Vec<Option<f64>> = self
+            .open
+            .iter_mut()
+            .map(|counter| match self.counters.read(counter.handle) {
                 Ok(ns) => {
-                    let load = engine.prev.and_then(|(before, then)| {
+                    let load = counter.prev.and_then(|(before, then)| {
                         let elapsed = now.checked_duration_since(then)?.as_nanos() as f64;
                         (elapsed > 0.0 && ns >= before)
                             .then(|| ((ns - before) as f64 / elapsed * 100.0).clamp(0.0, 100.0))
                     });
-                    engine.prev = Some((ns, now));
+                    counter.prev = Some((ns, now));
                     load
                 }
                 Err(_) => None,
-            };
-            out.push(Sample::new(engine.channel.clone(), value));
+            })
+            .collect();
+        for row in &self.rows {
+            let values: Option<Vec<f64>> = row.counters.iter().map(|&i| loads[i]).collect();
+            let value = values
+                .filter(|v| !v.is_empty())
+                .map(|v| v.iter().sum::<f64>() / v.len() as f64);
+            out.push(Sample::new(row.channel.clone(), value));
         }
     }
 
@@ -363,6 +464,71 @@ mod tests {
         assert_eq!(out[0].value, Some(40.0));
         assert_eq!(out[1].value, Some(0.0));
         assert_eq!(out[4].value, Some(90.0));
+    }
+
+    /// A PMU like a Raptor Lake laptop's: two video engines.
+    fn two_video_engines() -> (tempfile::TempDir, SysRoot) {
+        let dir = tempfile::tempdir().unwrap();
+        let events = dir.path().join("sys/bus/event_source/devices/i915/events");
+        std::fs::create_dir_all(&events).unwrap();
+        let pmu = events.parent().unwrap();
+        std::fs::write(pmu.join("type"), "18\n").unwrap();
+        std::fs::write(pmu.join("cpumask"), "0\n").unwrap();
+        for (event, config) in [
+            ("rcs0-busy", "0x0"),
+            ("bcs0-busy", "0x1000"),
+            ("vcs0-busy", "0x2000"),
+            ("vcs1-busy", "0x2010"),
+            ("vcs1-sema", "0x2012"),
+            ("vecs0-busy", "0x3000"),
+            ("rc6-residency", "0x100003"),
+        ] {
+            std::fs::write(events.join(event), format!("config={config}\n")).unwrap();
+        }
+        let root = SysRoot::new(dir.path());
+        (dir, root)
+    }
+
+    #[test]
+    fn every_video_engine_gets_a_row_and_the_class_their_average() {
+        let fake = std::sync::Arc::new(std::sync::Mutex::new(FakeCounters::default()));
+        let (_dir, root) = two_video_engines();
+        let mut pmu = GpuPmu::new(root, Box::new(fake.clone()));
+        let devices = pmu.enumerate();
+        let (_, channels) = &devices[0];
+        let rows: Vec<(&str, &str)> = channels
+            .iter()
+            .map(|c| (c.id.key(), c.label.as_str()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("pmu.render", "GPU Core Load"),
+                ("pmu.video", "GPU Video Engine Load"),
+                ("pmu.video0", "GPU Video Engine 1 Load"),
+                ("pmu.video1", "GPU Video Engine 2 Load"),
+                ("pmu.video_enhance", "GPU Video Enhance Load"),
+                ("pmu.copy", "GPU Copy Engine Load"),
+                ("pmu.rc6", "GPU RC6 Residency"),
+            ]
+        );
+        let configs: Vec<u64> = fake.lock().unwrap().opened.iter().map(|o| o.1).collect();
+        assert_eq!(
+            configs,
+            [0x0, 0x2000, 0x2010, 0x3000, 0x1000, 0x10_0003],
+            "each counter opened once"
+        );
+
+        let t0 = Instant::now();
+        pmu.sample(t0, &mut Vec::new());
+        // The first video engine busy all second, the second idle.
+        fake.lock().unwrap().values.insert(1, 1_000_000_000);
+        let mut out = Vec::new();
+        pmu.sample(t0 + Duration::from_secs(1), &mut out);
+        let value = |key: &str| out.iter().find(|s| s.channel.key() == key).unwrap().value;
+        assert_eq!(value("pmu.video0"), Some(100.0));
+        assert_eq!(value("pmu.video1"), Some(0.0));
+        assert_eq!(value("pmu.video"), Some(50.0));
     }
 
     #[test]

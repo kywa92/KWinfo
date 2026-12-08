@@ -24,6 +24,8 @@
       <li>A live graph for any sensor, in its own window or in a panel beside the list</li>
       <li>The CPU, memory, GPU load and GPU memory of every service and desktop app, any of
         which can join the sensors for graphs, logging and alerts</li>
+      <li>Which apps decode, encode or transcode video, in software or with Quick Sync,
+        VA-API and the like, on which GPU engines and at what load, with graphs and logs</li>
       <li>Rename, hide, recolour or stop monitoring any sensor; every choice is remembered</li>
       <li>Alerts with desktop notifications, CSV logging, and sensor values in the system tray</li>
       <li>CPU power, core voltages, S.M.A.R.T. data and GPU load through a small privileged
@@ -64,6 +66,10 @@
       <caption>What each service and app uses</caption>
       <image type="source" width="820" height="480">https://raw.githubusercontent.com/kywa92/KWinfo/main/docs/screenshots/services-dark.png</image>
     </screenshot>
+    <screenshot>
+      <caption>The video engines and the apps working on video</caption>
+      <image type="source" width="820" height="520">https://raw.githubusercontent.com/kywa92/KWinfo/main/docs/screenshots/video-dark.png</image>
+    </screenshot>
   </screenshots>
 
   <supports>
@@ -81,7 +87,8 @@
         <p>
           The first release: the Sensor Status window, live graphs, the privileged helper for
           root-only sensors, CSV logging, alerts and tray values, the Services view with
-          each service's CPU, memory and GPU use, as a Debian package and an AppImage.
+          each service's CPU, memory and GPU use, the Video view with every app's video
+          work, as a Debian package and an AppImage.
         </p>
       </description>
       <url type="details">https://github.com/kywa92/KWinfo/releases/tag/v0.1.0</url>

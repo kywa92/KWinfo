@@ -27,6 +27,7 @@ use crate::settings::{SettingsState, SettingsTab};
 use crate::system_theme::SystemTheme;
 use crate::table::{self, TableAction, TableState, TableView};
 use crate::theme::{self, Palette, ThemeTokens};
+use crate::video::{self, VideoAction, VideoState, VideoView};
 
 pub const TITLE: &str = "KWinfo – Sensor Status";
 pub const APP_ID: &str = "io.github.kywa92.KWinfo";
@@ -48,6 +49,8 @@ pub enum MainView {
     Sensors,
     /// Every service with the CPU, memory and GPU it uses.
     Services,
+    /// The GPUs' engines and the processes decoding, encoding or transcoding video.
+    Video,
 }
 
 impl MainView {
@@ -55,6 +58,7 @@ impl MainView {
         match self {
             MainView::Sensors => "Sensors",
             MainView::Services => "Services",
+            MainView::Video => "Video",
         }
     }
 }
@@ -160,10 +164,12 @@ pub struct KwinfoApp {
     /// What the main window shows.
     pub(crate) view: MainView,
     pub(crate) services_state: ServicesState,
+    pub(crate) video_state: VideoState,
     /// The pinned services last told to the services backend, to notice changes.
     sent_pinned: Vec<String>,
-    /// Whether the services backend was last told that the Services view is on screen.
-    sent_view_open: Option<bool>,
+    /// Whether the services backend was last told that the Services view, and the
+    /// Video view, are on screen.
+    sent_view_open: Option<(bool, bool)>,
 }
 
 impl KwinfoApp {
@@ -259,6 +265,7 @@ impl KwinfoApp {
             services,
             view: MainView::default(),
             services_state: ServicesState::default(),
+            video_state: VideoState::default(),
             sent_pinned,
             sent_view_open: None,
         };
@@ -366,7 +373,7 @@ impl KwinfoApp {
         self.view
     }
 
-    /// Switches between the sensor table and the Services view.
+    /// Switches between the sensor table, the Services view and the Video view.
     pub fn set_view(&mut self, view: MainView) {
         if view != self.view {
             action!("view.switch", view = view.label());
@@ -377,6 +384,11 @@ impl KwinfoApp {
     /// The per-service usage, as the services backend last collected it.
     pub fn services(&self) -> &ServicesHandle {
         &self.services
+    }
+
+    /// The Video view's sort order, selection and process trends.
+    pub fn video_state(&self) -> &VideoState {
+        &self.video_state
     }
 
     /// Adds a service to the sensor table or takes it out; `via` says how, for the log.
@@ -402,13 +414,19 @@ impl KwinfoApp {
         }
     }
 
-    /// Tells the services backend whether the Services view is on screen: only then
-    /// does it read every service. A view just opened is filled at once.
+    /// Tells the services backend whether the Services or the Video view is on screen:
+    /// only then does it read every service, or look for video work while nothing else
+    /// asks for it. A view just opened is filled at once.
     fn sync_services_view(&mut self) {
-        let open = self.view == MainView::Services && !self.window_hidden;
+        let shown = |view| self.view == view && !self.window_hidden;
+        let open = (shown(MainView::Services), shown(MainView::Video));
         if self.sent_view_open != Some(open) {
-            self.services.set_view_open(open);
-            if open {
+            self.services.set_view_open(open.0);
+            self.services.set_video_view_open(open.1);
+            let opened = self
+                .sent_view_open
+                .is_none_or(|(services, video)| (open.0 && !services) || (open.1 && !video));
+            if opened && (open.0 || open.1) {
                 self.sampler.tick_now();
             }
             self.sent_view_open = Some(open);
@@ -429,6 +447,16 @@ impl KwinfoApp {
         }
     }
 
+    fn apply_video(&mut self, ctx: &egui::Context, action: VideoAction) {
+        match action {
+            VideoAction::Service(action) => self.apply_service(ctx, action),
+            VideoAction::OpenGraph(id) => {
+                self.open_graph(ctx, &id);
+                ctx.request_repaint();
+            }
+        }
+    }
+
     /// The Sensors | Services switch at the top of the window.
     fn view_switch(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
@@ -437,6 +465,11 @@ impl KwinfoApp {
                 (
                     MainView::Services,
                     "Every service and app with the CPU, memory and GPU it uses",
+                ),
+                (
+                    MainView::Video,
+                    "The GPUs' video engines, and which apps decode, encode or transcode \
+                     video, how, and what it costs",
                 ),
             ] {
                 if ui
@@ -682,17 +715,17 @@ impl KwinfoApp {
 
     fn filter_bar(&mut self, ui: &mut egui::Ui, snapshot: &Snapshot) {
         let tokens = self.tokens();
-        let services = self.view == MainView::Services;
+        let view = self.view;
         ui.horizontal(|ui| {
             icons::icon(ui, Icon::Search, tokens.text_secondary);
             let label = ui.label("Filter");
             let edit = ui
                 .add(
                     TextEdit::singleline(&mut self.table.filter)
-                        .hint_text(if services {
-                            "Service, unit, type or user"
-                        } else {
-                            "Sensor, group or device name"
+                        .hint_text(match view {
+                            MainView::Services => "Service, unit, type or user",
+                            MainView::Video => "Process, app, method or codec",
+                            MainView::Sensors => "Sensor, group or device name",
                         })
                         .desired_width(260.0),
                 )
@@ -702,13 +735,22 @@ impl KwinfoApp {
             }
             let filter = self.table.active_filter();
             if !filter.is_empty() {
-                let (shown, none, one, many) = if services {
-                    let table = self.services.table();
-                    let shown = services::visible_rows(&table, filter, &self.services_state).len();
-                    (shown, "No service matches", "service", "services")
-                } else {
-                    let shown = table::layout(snapshot, &self.config, filter).shown;
-                    (shown, "No sensor matches", "sensor", "sensors")
+                let (shown, none, one, many) = match view {
+                    MainView::Services => {
+                        let table = self.services.table();
+                        let shown =
+                            services::visible_rows(&table, filter, &self.services_state).len();
+                        (shown, "No service matches", "service", "services")
+                    }
+                    MainView::Video => {
+                        let table = self.services.video_table();
+                        let shown = video::visible_rows(&table, filter, &self.video_state).len();
+                        (shown, "No process matches", "process", "processes")
+                    }
+                    MainView::Sensors => {
+                        let shown = table::layout(snapshot, &self.config, filter).shown;
+                        (shown, "No sensor matches", "sensor", "sensors")
+                    }
                 };
                 let text = match shown {
                     0 => none.to_string(),
@@ -844,6 +886,8 @@ impl eframe::App for KwinfoApp {
         let alerting = self.alerting();
         let mut actions = Vec::new();
         let mut service_actions = Vec::new();
+        let mut video_actions = Vec::new();
+        let temperature = self.config.general.temperature_unit;
         egui::CentralPanel::default()
             .frame(Frame::new().fill(tokens.table_bg))
             .show(ui, |ui| match self.view {
@@ -868,6 +912,19 @@ impl eframe::App for KwinfoApp {
                     };
                     service_actions = services::show(ui, view, &mut self.services_state);
                 }
+                MainView::Video => {
+                    let table = self.services.video_table();
+                    let view = VideoView {
+                        table: &table,
+                        snapshot: &snapshot,
+                        sampler: &self.sampler,
+                        tokens,
+                        pinned: &self.config.services.pinned,
+                        filter: self.table.active_filter(),
+                        temperature,
+                    };
+                    video_actions = video::show(ui, view, &mut self.video_state);
+                }
             });
         self.settings_window(&ctx, &snapshot);
         self.dialogs(&ctx);
@@ -877,6 +934,9 @@ impl eframe::App for KwinfoApp {
         }
         for action in service_actions {
             self.apply_service(&ctx, action);
+        }
+        for action in video_actions {
+            self.apply_video(&ctx, action);
         }
         self.sync_disabled();
         self.sync_pinned();

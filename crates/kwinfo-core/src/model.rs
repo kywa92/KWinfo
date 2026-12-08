@@ -218,6 +218,8 @@ pub enum Category {
     Motherboard,
     Memory,
     Gpu,
+    /// What decodes and encodes video: the Video Apps group.
+    Video,
     Drive,
     Smart,
     Network,
@@ -237,6 +239,7 @@ impl Category {
             Category::Motherboard => "Motherboard",
             Category::Memory => "Memory",
             Category::Gpu => "GPU",
+            Category::Video => "Video",
             Category::Drive => "Drive",
             Category::Smart => "S.M.A.R.T.",
             Category::Network => "Network",
